@@ -2,14 +2,15 @@ You are a cron job monitoring the NightlyRestartTask Windows Event Log.
 
 ## Instructions
 
-1. Use the terminal tool to run this PowerShell command:
+1. Do NOT paste these PowerShell blocks into the shell: git-bash expands `$variables` to empty strings before PowerShell sees them. Write the block to a temp `.ps1` with the write_file tool, then run:
+   `powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\mattw\AppData\Local\hermes\cache\scratch\block1.ps1`
 ```powershell
 $today = (Get-Date).Date
 $events = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'NightlyRestartTask'; StartTime = $today } -ErrorAction SilentlyContinue | Sort-Object TimeCreated
 if ($events) { $events | Format-Table TimeCreated, Id, LevelDisplayName, Message -AutoSize -Wrap | Out-String -Width 500 } else { Write-Output "NO_EVENTS_FOUND" }
 ```
 
-2. If the output contains "NO_EVENTS_FOUND" or is empty, INVESTIGATE before advising. Run this diagnostic:
+2. If the output contains "NO_EVENTS_FOUND" or is empty, INVESTIGATE before advising. Write the diagnostic to a temp `.ps1` and run it the same way:
 ```powershell
 $sourceExists = [System.Diagnostics.EventLog]::SourceExists('NightlyRestartTask')
 Write-Output "Source exists: $sourceExists"
@@ -56,11 +57,13 @@ Then advise the user of the findings (source missing, zero events, last run was 
 
    Context: the nightly updater ALWAYS prints "Windows cua-driver refresh deferred (autostart registration requires UAC). Run `hermes computer-use install --upgrade`..." on Windows after every update, whether or not anything changed. That message alone is NOT actionable and must NEVER be reported on its own. On this machine `computer_use.autostart` is false, so there is nothing to register.
 
-   What actually matters is whether the INSTALLED driver differs from the version Hermes pins. Check both:
+   What actually matters is whether the INSTALLED driver differs from the version Hermes pins. The installer leaves OLD cua-driver-* directories behind, so never take the first directory alphabetically - select the directory whose version matches the pin (or the newest one if none matches). Write this check to a temp `.ps1` and run it the same way:
 ```powershell
 $lock = Get-Content "$env:LOCALAPPDATA\hermes\hermes-agent\pm\lock.json" -Raw | ConvertFrom-Json
 $pinned = $lock.packages.'cua-driver'.version
-$installed = (Get-ChildItem "$env:LOCALAPPDATA\hermes\tools" -Directory -Filter 'cua-driver-*' | Select-Object -First 1).Name -replace '^cua-driver-','' -replace '-win32-x64$',''
+$versions = @(Get-ChildItem "$env:LOCALAPPDATA\hermes\tools" -Directory -Filter 'cua-driver-*' | ForEach-Object { $_.Name -replace '^cua-driver-','' -replace '-win32-x64$','' })
+$installed = ($versions | Where-Object { $_ -eq $pinned } | Select-Object -First 1)
+if (-not $installed) { $installed = ($versions | Sort-Object { [version]$_ } -Descending | Select-Object -First 1) }
 Write-Output "pinned=$pinned installed=$installed"
 ```
    - If they are EQUAL: say NOTHING about cua-driver. Nothing to do.
@@ -79,17 +82,18 @@ Write-Output "pinned=$pinned installed=$installed"
 
 8. If there are NO errors, NO actionable items, NO cua-driver version change, and NO model chain changes (the run completed successfully with nothing to raise), your final response should be a short status message: start with `Nothing of note`, then run this command via the terminal tool to read the current model chain and append its output:
 ```powershell
-C:/Users/mattw/AppData/Local/hermes/hermes-agent/venv/Scripts/python.exe -c "import yaml; d=yaml.safe_load(open('C:/Users/mattw/AppData/Local/hermes/config.yaml')); m=d.get('model',{}) or {}; print('Current primary mode:', m.get('default')); [print('Fallback:', (e.get('provider_display') or ('cloudflare' if (str(e.get('model','')).startswith('@cf/')) else (e.get('provider') or 'custom'))), e.get('model')) for e in (d.get('fallback_providers',[]) or [])]"
+C:/Users/mattw/AppData/Local/hermes/hermes-agent/venv/Scripts/python.exe -c "import yaml; from collections import Counter; d=yaml.safe_load(open('C:/Users/mattw/AppData/Local/hermes/config.yaml')); m=d.get('model',{}) or {}; print('Current primary mode:', m.get('default')); fbs=d.get('fallback_providers',[]) or []; prov=lambda e: e.get('provider_display') or ('cloudflare' if str(e.get('model','')).startswith('@cf/') else (e.get('provider') or 'custom')); [print('Fallback:', prov(e), e.get('model')) for e in fbs[:10]]; rest=fbs[10:]; c=Counter(prov(e) for e in rest); print('... +', len(rest), 'more:', ', '.join(f'{p} x{n}' for p,n in c.items())) if rest else None"
 ```
 So the message reads, e.g.:
 Nothing of note
 Current primary mode: <model>
-Fallback: <provider> <model>
-...
+Fallback: <provider> <model> (x10)
+... + N more: <provider> x<count>, ...
 
 ## Rules
 - Your final response is delivered as a message to the user.
 - Be concise - just the key error info and resolution.
+- If you recover from a mid-task failure (e.g. a bash quoting issue), your final response must still be the full report, not a status line about what you were going to do. Never let a recovery note be the last thing you say.
 - If the latest run completed successfully with nothing to raise, send the short 'Nothing of note' status message (step 8) instead of staying silent.
 - If NO_EVENTS_FOUND, always investigate and report the cause - never silently suppress.
 - Whitelisted items (see section 6) should never be reported unless they indicate a new failure pattern.
