@@ -210,6 +210,11 @@ def choose_default(passed, probed_all, history, current_default, margin, hystere
     incumbent_streak = promo_streak(history, current_default)
     incumbent_healthy = incumbent_in_scope and incumbent_passed and incumbent_streak >= margin
 
+    inc_provider = ""
+    _inc_e = next((m for m in passed if _model_id(m) == current_default), None)
+    if _inc_e:
+        inc_provider = _inc_e.get("_provider") or ""
+
     eligible = [m for m in by_date if promo_streak(history, _model_id(m)) >= margin]
 
     if incumbent_in_scope:
@@ -221,13 +226,13 @@ def choose_default(passed, probed_all, history, current_default, margin, hystere
     print(f"PROMOTION GATE  (margin={margin} clean pass{'es' if margin != 1 else ''}, "
           f"hysteresis={hysteresis_days}d)")
     print(f"{'─' * 80}")
-    print(f"  incumbent: {current_default or '(none)'}  [{inc_state}]")
-    print(f"  {'model':<42} {'streak':>6}  eligible")
+    print(f"  incumbent: {current_default or '(none)'}  [{inc_state}]  ({inc_provider or '-'})")
+    print(f"  {'model':<42} {'provider':<14} {'streak':>6}  eligible")
     for m in by_date:
         s = promo_streak(history, _model_id(m))
         mark = "yes" if s >= margin else f"no (needs {margin - s} more)"
         star = " <- incumbent" if _model_id(m) == current_default else ""
-        print(f"  {_model_id(m):<42} {s:>6}  {mark}{star}")
+        print(f"  {_model_id(m):<42} {str(m.get('_provider') or ''):<14} {s:>6}  {mark}{star}")
     print(f"{'─' * 80}")
 
     # first-run bootstrap: no incumbent at all
@@ -276,8 +281,10 @@ def choose_default(passed, probed_all, history, current_default, margin, hystere
         threshold = max(1, hysteresis_days)
         if days_newer < threshold:
             why = "not newer" if days_newer <= 0 else f"only {days_newer}d newer (needs {threshold}d)"
-            return None, (f"keeping '{current_default}': challenger '{_model_id(challenger)}' is {why}")
+            return None, (f"keeping '{current_default}' (provider '{inc_provider or '?'}'): "
+                          f"challenger '{_model_id(challenger)}' (provider '{challenger.get('_provider') or '?'})' is {why}")
 
-    return challenger, (f"promoting '{_model_id(challenger)}' over '{current_default}': "
+    return challenger, (f"promoting '{_model_id(challenger)}' (provider '{challenger.get('_provider') or '?'})' "
+                        f"over '{current_default}' (provider '{inc_provider or '?'}'): "
                         f"streak {promo_streak(history, _model_id(challenger))}"
                         + ("" if incumbent_in_scope else " (incumbent out of scope)"))
