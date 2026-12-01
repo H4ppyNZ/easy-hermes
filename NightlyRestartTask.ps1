@@ -33,7 +33,7 @@ DESIGN NOTES (why it is written this way)
 Time at which the scheduled task should run (used only when registering).
 
 .PARAMETER HermesHome
-Hermes home directory. Defaults to $env:LOCALAPPDATA\hermes.
+Hermes home directory. Defaults to $env:HERMES_HOME, then $env:LOCALAPPDATA\hermes.
 
 .PARAMETER SkipUpdate
 Skip step 1 (hermes update). Useful for testing the model refresh alone.
@@ -73,7 +73,7 @@ Loads the extra tasks from extra-tasks.ps1.
 
 param(
     [string]$Time = "05:00",
-    [string]$HermesHome = "C:\Users\mattw\AppData\Local\hermes",
+    [string]$HermesHome = '',
     [string[]]$ExtraTasks = @(),
     [string]$ExtraTasksConfig = '',
     [switch]$SkipUpdate,
@@ -83,6 +83,14 @@ param(
 $ErrorActionPreference = "Stop"
 $eventSource = 'NightlyRestartTask'
 $script:HadError = $false
+
+# Auto-sense the data dir when -HermesHome was not passed. Same precedence as
+# hermes-setup.ps1 and the Python selector: HERMES_HOME wins, else this
+# principal's LOCALAPPDATA. -HermesHome (forwarded by Set-NightlyTask.ps1)
+# still wins over both.
+if (-not $HermesHome) {
+    $HermesHome = if ($env:HERMES_HOME) { $env:HERMES_HOME } else { Join-Path $env:LOCALAPPDATA 'hermes' }
+}
 
 # -- Child-process encoding -------------------------------------------------------------
 # MUST be set before any python child. Without it the child inherits the console code page
@@ -116,12 +124,12 @@ function Invoke-Native {
     return [pscustomobject]@{ Output = $output; ExitCode = $code }
 }
 
-# HermesHome is an EXPLICIT absolute path, not "$env:LOCALAPPDATA\hermes" on purpose.
-# If this task is ever registered to run as another principal (SYSTEM, a service
-# account), $env:LOCALAPPDATA / $env:USERPROFILE resolve to THAT account's profile and
-# the script would silently target a nonexistent Hermes home. The explicit path plus the
-# validation below makes a wrong principal fail loudly instead of doing nothing.
-# See Set-ScheduledTask.ps1: the task must run as the same user that owns the gateway.
+# HermesHome is auto-sensed from the task principal's environment, but the
+# path is still validated before any work starts (see the loop below). If the
+# task is ever registered as another principal (SYSTEM, a service account),
+# LOCALAPPDATA resolves to that account's profile, the required files are
+# missing, and the run aborts loudly instead of silently doing nothing.
+# Pass -HermesHome or set HERMES_HOME to target a specific home explicitly.
 
 # Event Log message body is limited to 32766 bytes; longer messages throw.
 # (Clamp below at 30000 to stay safely under the limit.)

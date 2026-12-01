@@ -1,6 +1,6 @@
 # easy-hermes installer -- blast radius and safe re-run order
 
-Repo: `C:\Users\mattw\Documents\repos\easy-hermes` (git, `github.com/H4ppyNZ/easy-hermes`).
+Repo: `%USERPROFILE%\Documents\repos\easy-hermes` (git, `github.com/H4ppyNZ/easy-hermes`).
 Files: `hermes-setup.ps1` (installer; params `-Yolo`, `-Model`, `-SkipInstall`, `-SkipDocs`,
 `-SelectorOnly`, `-SchedulerOnly`, `-Update`, `-NoUpdate`), `select-models.py` (free-tier
 probe + promotion gate, facade over `selector/`), `MANIFEST.json` (the file set the

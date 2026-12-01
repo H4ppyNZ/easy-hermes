@@ -15,10 +15,16 @@
 param(
     [string]$HermesUser = $env:USERNAME,
     [string]$RunAt = '3:00AM',
-    [string]$HermesHome = $env:LOCALAPPDATA + '\hermes'
+    [string]$HermesHome = ''
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Same auto-sense precedence as NightlyRestartTask.ps1 and hermes-setup.ps1:
+# explicit -HermesHome wins, then HERMES_HOME, then this user's LOCALAPPDATA.
+if (-not $HermesHome) {
+    $HermesHome = if ($env:HERMES_HOME) { $env:HERMES_HOME } else { Join-Path $env:LOCALAPPDATA 'hermes' }
+}
 
 $taskName = 'Nightly Restart'
 $taskScript = Join-Path $PSScriptRoot 'NightlyRestartTask.ps1'
@@ -27,9 +33,10 @@ if (-not (Test-Path -LiteralPath $taskScript -PathType Leaf)) {
     throw "Task script not found: $taskScript"
 }
 
-# The nightly job's HermesHome is forwarded explicitly. The default inside
-# NightlyRestartTask.ps1 is an absolute path, so omitting this would silently
-# target that path no matter what -HermesHome says here.
+# The nightly job's HermesHome is forwarded explicitly so the task action
+# matches what the registrar resolved. Both ends auto-sense the same way
+# (-HermesHome > HERMES_HOME > LOCALAPPDATA), so an HERMES_HOME override
+# survives until the task fires.
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$taskScript`" -HermesHome `"$HermesHome`""
 $trigger = New-ScheduledTaskTrigger -Daily -At $RunAt
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew

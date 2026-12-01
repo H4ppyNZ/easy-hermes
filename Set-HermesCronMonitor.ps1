@@ -12,6 +12,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# Auto-sense the Hermes home the same way as the installer and selector.
+# HERMES_HOME is exported so the Python children below resolve the same dir.
+$HermesHome = if ($env:HERMES_HOME) { $env:HERMES_HOME } else { Join-Path $env:LOCALAPPDATA 'hermes' }
+$env:HERMES_HOME = $HermesHome
+
 $hermesCmd = Get-Command hermes -ErrorAction SilentlyContinue
 if (-not $hermesCmd) {
     throw "hermes not found on PATH. Install Hermes first."
@@ -22,10 +27,10 @@ if (-not (Test-Path -LiteralPath $promptFile)) {
     throw "Prompt file not found: $promptFile"
 }
 
-$pythonExe = Join-Path $env:LOCALAPPDATA 'hermes\hermes-agent\venv\Scripts\python.exe'
+$pythonExe = Join-Path $HermesHome 'hermes-agent\venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $pythonExe)) { $pythonExe = 'python' }
 
-$existingCheck = & $pythonExe -c "import json,os; p=os.path.join(os.environ['LOCALAPPDATA'],'hermes','cron','jobs.json'); d=json.load(open(p)); print('EXISTS' if any(j.get('name')=='$Name' for j in d.get('jobs',[])) else 'NONE')" 2>&1 | Out-String
+$existingCheck = & $pythonExe -c "import json,os; p=os.path.join(os.environ['HERMES_HOME'],'cron','jobs.json'); d=json.load(open(p)); print('EXISTS' if any(j.get('name')=='$Name' for j in d.get('jobs',[])) else 'NONE')" 2>&1 | Out-String
 if ($existingCheck -match 'EXISTS') {
     Write-Output "Hermes cron job '$Name' already exists; skipping."
     exit 0
@@ -47,7 +52,7 @@ if (-not $jobId) {
 
 $patchScript = @"
 import json, os
-path = os.path.join(os.environ['LOCALAPPDATA'], 'hermes', 'cron', 'jobs.json')
+path = os.path.join(os.environ['HERMES_HOME'], 'cron', 'jobs.json')
 prompt_path = r'$promptFile'
 with open(prompt_path, encoding='utf-8') as f:
     prompt = f.read()
@@ -71,4 +76,4 @@ if ($LASTEXITCODE -ne 0) {
 }
 Remove-Item -LiteralPath $patchFile -ErrorAction SilentlyContinue
 
-Write-Output "Registered Hermes cron job '$Name' ($Schedule) deliver=$Deliver (id=$jobId)."
+Write-Output "Registered Hermes cron job '$Name' ($Schedule) deliver=$Deliver (id=$jobId)."

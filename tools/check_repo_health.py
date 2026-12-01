@@ -15,7 +15,9 @@ import os
 import re
 import sys
 
-REPO = r"C:\Users\mattw\Documents\repos\easy-hermes"
+# Derive the repo root from this file so the pre-push gate works from any
+# checkout, not just the author's Documents\repos path.
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def read_bytes(rel):
@@ -69,6 +71,20 @@ def check_manifest_covers_registry():
     return missing
 
 
+def check_no_host_paths():
+    """Shipped files must not bake in the author's absolute profile path."""
+    import json
+
+    manifest = json.load(open(os.path.join(REPO, "MANIFEST.json"), encoding="utf-8"))
+    offenders = []
+    pattern = re.compile(r"(?i)[a-z]:[\\/]+users[\\/]+mattw[\\/]+")
+    for rel in manifest["python"] + manifest["powershell"] + manifest["data"]:
+        text = read_bytes(rel).decode("utf-8", errors="replace")
+        if pattern.search(text):
+            offenders.append(rel)
+    return offenders
+
+
 def main():
     failures = []
 
@@ -83,6 +99,12 @@ def main():
         failures.append(f"registry modules / computed-path files missing from MANIFEST.json: {missing}")
     else:
         print("[ok] MANIFEST.json covers every providers.py module + hermes-ollama-selector.py")
+
+    host_paths = check_no_host_paths()
+    if host_paths:
+        failures.append(f"host-specific profile paths in shipped files: {host_paths}")
+    else:
+        print("[ok] no author-specific profile paths in shipped files")
 
     version = read_bytes("VERSION").decode().strip()
     readme = read_bytes("README.md").decode("utf-8")

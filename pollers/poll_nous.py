@@ -2,7 +2,7 @@
 
 Nous is handled specially by select-models.py (auth + probe). This
 poller only lists the free models already cached in
-~/.hermes/cache/endpoint_model_metadata.json so select-models.py can include
+%LOCALAPPDATA%/hermes/cache/endpoint_model_metadata.json so select-models.py can include
 Nous in its candidate pool (listing only, no probing here).
 """
 import json
@@ -68,8 +68,17 @@ def normalize_model(model_id, info):
 
 def fetch_models(**kwargs):
     data = _load_cache()
-    bucket = data.get(NOUS_ENDPOINT, {}) if isinstance(data, dict) else {}
-    models = bucket.get("models", {}) if isinstance(bucket, dict) else {}
+    bucket = {}
+    if isinstance(data, dict):
+        for _key, _val in data.items():
+            if (
+                isinstance(_val, dict)
+                and isinstance(_val.get("models"), dict)
+                and _key.startswith(NOUS_ENDPOINT)
+            ):
+                bucket = _val["models"]
+                break
+    models = bucket
     out = []
     seen_names = set()
     for mid, info in (models or {}).items():

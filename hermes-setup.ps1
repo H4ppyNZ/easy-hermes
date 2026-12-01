@@ -774,8 +774,8 @@ if (-not $SkipDocs) {
     a promotion history, and only moves model.default to a challenger after
     2 consecutive clean passes. Run it again from this installer with
     -SkipInstall, or directly:
-      & "$env:LOCALAPPDATA\hermes\hermes-agent\venv\Scripts\python.exe" `
-        select-models.py --hermes-home "$env:LOCALAPPDATA\hermes"
+      & "$HermesHome\hermes-agent\venv\Scripts\python.exe" `
+        select-models.py --hermes-home "$HermesHome"
   - Fully local, nothing leaves your machine: run Ollama, then 'hermes model'
     -> Custom endpoint -> http://localhost:11434/v1 -> your model. Match the
     context length to your Ollama num_ctx.

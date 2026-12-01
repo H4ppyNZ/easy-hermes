@@ -3,7 +3,7 @@ You are a cron job monitoring the NightlyRestartTask Windows Event Log.
 ## Instructions
 
 1. Do NOT paste these PowerShell blocks into the shell: git-bash expands `$variables` to empty strings before PowerShell sees them. Write the block to a temp `.ps1` with the write_file tool, then run:
-   `powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\mattw\AppData\Local\hermes\cache\scratch\block1.ps1`
+   `powershell -NoProfile -ExecutionPolicy Bypass -File <path of the temp .ps1 you just wrote>`
 ```powershell
 $today = (Get-Date).Date
 $events = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'NightlyRestartTask'; StartTime = $today } -ErrorAction SilentlyContinue | Sort-Object TimeCreated
@@ -82,7 +82,7 @@ Write-Output "pinned=$pinned installed=$installed"
 
 8. If there are NO errors, NO actionable items, NO cua-driver version change, and NO model chain changes (the run completed successfully with nothing to raise), your final response should be a short status message: start with `Nothing of note`, then run this command via the terminal tool to read the current model chain and append its output:
 ```powershell
-C:/Users/mattw/AppData/Local/hermes/hermes-agent/venv/Scripts/python.exe -c "import yaml; from collections import Counter; d=yaml.safe_load(open('C:/Users/mattw/AppData/Local/hermes/config.yaml')); m=d.get('model',{}) or {}; print('Current primary mode:', m.get('default')); fbs=d.get('fallback_providers',[]) or []; prov=lambda e: e.get('provider_display') or ('cloudflare' if str(e.get('model','')).startswith('@cf/') else (e.get('provider') or 'custom')); [print('Fallback:', prov(e), e.get('model')) for e in fbs[:10]]; rest=fbs[10:]; c=Counter(prov(e) for e in rest); print('... +', len(rest), 'more:', ', '.join(f'{p} x{n}' for p,n in c.items())) if rest else None"
+"$LOCALAPPDATA/hermes/hermes-agent/venv/Scripts/python.exe" -c 'import os, yaml; from collections import Counter; d=yaml.safe_load(open(os.path.join(os.environ["LOCALAPPDATA"],"hermes","config.yaml"))); m=d.get("model",{}) or {}; print("Current primary mode:", m.get("default")); fbs=d.get("fallback_providers",[]) or []; prov=lambda e: e.get("provider_display") or ("cloudflare" if str(e.get("model","")).startswith("@cf/") else (e.get("provider") or "custom")); [print("Fallback:", prov(e), e.get("model")) for e in fbs[:10]]; rest=fbs[10:]; c=Counter(prov(e) for e in rest); print("... +", len(rest), "more:", ", ".join(f"{p} x{n}" for p,n in c.items())) if rest else None'
 ```
 So the message reads, e.g.:
 Nothing of note
