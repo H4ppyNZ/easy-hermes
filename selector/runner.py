@@ -236,6 +236,52 @@ def _nous_cred_state(cred, now=None):
         return "expired", f"token expired at {exp.isoformat()}"
     return "ok", "token usable"
 
+
+def _nous_cooldown_until(cred, now=None):
+    """Return the ISO time a Nous rate-limit cooldown ends, or None.
+
+    Cooldowns are not treated as unusable (the probe cache still holds live
+    pass/fail data), but they are worth surfacing early so the cron monitor can
+    report one auth-staleness signal instead of a wall of ``[cache]`` lines.
+    ``now`` is injectable for tests.
+    """
+    import datetime as _dt
+
+    if now is None:
+        now = _dt.datetime.now(_dt.timezone.utc)
+    raw = cred.get("last_error_reset_at")
+    if not raw:
+        return None
+    try:
+        reset = _dt.datetime.fromisoformat(str(raw))
+    except ValueError:
+        return None
+    if reset.tzinfo is None:
+        reset = reset.replace(tzinfo=_dt.timezone.utc)
+    return reset.isoformat() if reset > now else None
+
+
+def _nous_stale_lines(cred, now=None):
+    """Lines to print for a Nous credential, or [] if nothing to report.
+
+    Expiry is fatal for probing; a rate-limit cooldown is not (the cache still
+    holds live data), so it is reported as a warning rather than a skip.
+    """
+    state, note = _nous_cred_state(cred, now=now)
+    if state == "expired":
+        return [
+            f"nous: expired -- {note}",
+            "nous: access token expired; chain/default kept as-is.",
+            "nous: run 'hermes auth refresh nous' or 'hermes setup --portal' to fix.",
+        ]
+    cd = _nous_cooldown_until(cred, now=now)
+    if cd:
+        return [
+            f"nous: auth-stale reason=rate-limit until={cd} "
+            f"(probes use cached results; token rotates back)"
+        ]
+    return []
+
 def main():
     ap = argparse.ArgumentParser(description="Central free-model selector (Phase 2)")
     ap.add_argument("--dry-run", action="store_true", help="Preview only, write nothing")
@@ -313,8 +359,10 @@ def main():
     # A benched token is still an access_token on disk, and validate_key() does not
     # reject a 429, so without this check the selector keeps using it: every probe
     # silently falls back to stale cache entries and no Nous model is re-verified
-    # until someone notices. Skip probing outright and say why instead.
-    nous_auth_state = None
+    # until someone notices. Report it explicitly -- a rate-limit cooldown is not
+    # treated as unusable (the probe cache still holds live data), only expiry is.
+    nous_cred_used = None
+    nous_auth_error = None
     if not os.environ.get("NOUS_API_KEY"):
         try:
             import json as _j
@@ -327,15 +375,17 @@ def main():
                     _tok = _c.get("access_token") if isinstance(_c, dict) else None
                     if _tok:
                         os.environ["NOUS_API_KEY"] = str(_tok).strip()
-                        nous_auth_state = _nous_cred_state(_c)
+                        nous_cred_used = _c
                         break
         except Exception:
-            nous_auth_state = ("unreadable", "could not read auth.json")
+            nous_auth_error = "could not read auth.json"
 
-    if nous_auth_state is not None and nous_auth_state[0] == "expired":
-        print(f"nous: {nous_auth_state[0]} -- {nous_auth_state[1]}")
-        print("nous: access token expired; skipping probes; chain/default kept as-is.")
-        print("nous: run 'hermes auth refresh nous' or 'hermes setup --portal' to fix.")
+    if nous_cred_used is not None:
+        for _line in _nous_stale_lines(nous_cred_used):
+            print(_line)
+    elif nous_auth_error is not None:
+        print(f"nous: auth-unreadable -- {nous_auth_error}; "
+              f"chain/default kept as-is.")
 
     # --- ban list management ---
     banned = load_banned()

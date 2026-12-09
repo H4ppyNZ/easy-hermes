@@ -7,7 +7,10 @@ restarts the gateway, then runs additional maintenance.
 Runs, in order:
   1. hermes update --no-gateway-restart --yes
   2. select-models.py  (probe free models, apply the promotion gate, rewrite
-     model.default + fallback_providers in config.yaml)
+       model.default + fallback_providers in config.yaml), preceded by a
+       non-fatal `hermes auth refresh nous` when the cached Nous credential is
+       expired or rate-limited, so the night probes live data instead of the
+       metadata cache.
   3. hermes gateway restart  (so the new model/default is picked up)
   4. Any extra tasks from extra-tasks.ps1 (gitignored, next to this script)
      and the -ExtraTasks parameter
@@ -352,6 +355,82 @@ if ($SkipUpdate) {
 
 # -- Step 2: Refresh free-model chain + apply the promotion gate --
 Write-Log "Step 2/4: Updating fallback/default model chain..."
+
+# Refresh a stale Nous token BEFORE the selector so it probes live data instead
+# of the metadata cache. Non-fatal by design: a missing/unparsable home, a
+# failed refresh or a token that cannot be renewed offline (device-code prompt)
+# all just log a warning and let the selector report the auth problem, and the
+# other providers still pass. Bounded at 180s so a prompt cannot hang a
+# scheduled task.
+# Returns a human-readable stale reason, or $null when the cached token is
+# still usable. Returns a string (never a boolean) so the caller owns the
+# logging: Write-Log writes to the output stream and would leak into $reason.
+function Get-NousCredStaleReason {
+    param([string]$AuthHome)
+    $authPath = Join-Path $AuthHome 'auth.json'
+    if (-not (Test-Path -LiteralPath $authPath -PathType Leaf)) { return $null }
+    try {
+        $auth = Get-Content -LiteralPath $authPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    } catch {
+        return "auth.json is unparsable in $AuthHome"
+    }
+    $pool = $auth.credential_pool.nous
+    if (-not $pool) { return $null }
+    $now = (Get-Date).ToUniversalTime()
+    foreach ($c in @($pool)) {
+        $exp = $null
+        $reset = $null
+        if ($c.expires_at) { try { $exp = [datetime]::Parse($c.expires_at) } catch { $exp = $null } }
+        if ($c.last_error_reset_at) { try { $reset = [datetime]::Parse($c.last_error_reset_at) } catch { $reset = $null } }
+        # Unparseable timestamps count as "not stale" (the selector ignores
+        # them too) rather than failing open into a refresh every night.
+        if ($exp -and $exp.ToUniversalTime() -lt $now) {
+            return "expired in $AuthHome"
+        }
+        if ($reset -and $reset.ToUniversalTime() -gt $now) {
+            return "rate-limited until $($reset.ToString('u')) in $AuthHome"
+        }
+    }
+    return $null
+}
+
+$nousStaleReason = Get-NousCredStaleReason -AuthHome $HermesHome
+if ($nousStaleReason -like 'auth.json*') {
+    # Unparsable credentials can't be refreshed safely; skip the refresh but
+    # still rebuild the chain below.
+    Write-Log "WARNING: $nousStaleReason -- skipping Nous refresh."
+} elseif ($nousStaleReason) {
+    Write-Log "Nous credential is $nousStaleReason -- refreshing before the selector run."
+    $refreshArgs = @('auth', 'refresh', 'nous')
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $refreshOut = Join-Path $env:TEMP 'nous_auth_refresh.out'
+        $refreshErr = Join-Path $env:TEMP 'nous_auth_refresh.err'
+        $proc = Start-Process -FilePath $hermesExe -ArgumentList $refreshArgs -NoNewWindow -PassThru `
+            -RedirectStandardOutput $refreshOut -RedirectStandardError $refreshErr
+        if (-not $proc.WaitForExit(180000)) {
+            try { $proc.Kill() } catch { }
+            Write-Log "WARNING: 'hermes auth refresh nous' did not finish in 180s -- killed; continuing with the current token."
+        } else {
+            $code = $proc.ExitCode
+            if ($null -eq $code) {
+                # Some launchers/sandboxes don't report ExitCode. Treat that as
+                # unknown, not failure, so a healthy refresh stays quiet.
+                Write-Verbose "Nous refresh finished; exit status not reported -- continuing."
+            } elseif ($code -ne 0) {
+                Write-Log "WARNING: 'hermes auth refresh nous' exited with code $code -- continuing; the selector will report an expired/benched token."
+            }
+        }
+    } catch {
+        Write-Log "WARNING: could not run 'hermes auth refresh nous' -- $_"
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+} else {
+    Write-Verbose "No stale Nous credentials in $HermesHome; skipping refresh."
+}
+
 $fallbackArgs = @($selectorPy, '--hermes-home', $HermesHome, '--full')
 if ($DryRun) { $fallbackArgs += "--dry-run" }
 $r = Invoke-Native -Exe $pythonPath -Arguments $fallbackArgs

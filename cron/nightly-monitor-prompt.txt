@@ -49,6 +49,13 @@ Then advise the user of the findings (source missing, zero events, last run was 
    - Any message containing "PROMOTION GATE" or "DECISION:" or "promoting" or "Removed" or "incumbent"
    - Report what changed: which model was promoted, which was removed, what the new default is
 
+   **Nous auth staleness (auth problem, not model failures):**
+   - A healthy Nous token plus a wall of `[cache] ok/fail` lines, or any of: `nous: expired`, `nous: auth-stale reason=rate-limit until=...`, a `429`/cooldown on Nous, or `key OK (NOUS_API_KEY)` with no fresh probes -> report ONE actionable item: the Nous token is expired or rate-limited (cooldown until <timestamp>), so Nous results are stale cache and no Nous model was re-verified.
+   - Resolution: `hermes auth refresh nous` (or `hermes setup --portal`), then re-run `python select-models.py --refresh`.
+   - Do NOT list individual Nous model PASS/FAIL lines as model failures, do NOT call it "0 free models" unless every other provider is also empty, and do NOT attribute staleness to individual model quality.
+   - Keep it one item even when other providers are healthy. If it recurs on consecutive nights, say "recurring" (same one-item report), not escalating into model-noise.
+   - This is an auth/provisioning item, not a model probe failure; it does not count against the "only alert if the entire pool is empty" rule.
+
    **Model probing failures:**
    - Only alert if the message indicates NO free models are available (e.g., "0 free models", "no free models", "all models failed")
    - Do NOT alert on individual model probing failures - only if the entire pool is empty
@@ -80,7 +87,7 @@ Write-Output "pinned=$pinned installed=$installed"
    - Keep it actionable and brief
    Then run the model chain command (step 8) and append its output at the bottom of the report.
 
-8. If there are NO errors, NO actionable items, NO cua-driver version change, and NO model chain changes (the run completed successfully with nothing to raise), your final response should be a short status message: start with `Nothing of note`, then run this command via the terminal tool to read the current model chain and append its output:
+8. If there are NO errors, NO actionable items, NO cua-driver version change, NO model chain changes, and NO Nous auth staleness (the run completed successfully with nothing to raise), your final response should be a short status message: start with `Nothing of note`, then run this command via the terminal tool to read the current model chain and append its output:
 ```powershell
 "$LOCALAPPDATA/hermes/hermes-agent/venv/Scripts/python.exe" -c 'import os, yaml; from collections import Counter; d=yaml.safe_load(open(os.path.join(os.environ["LOCALAPPDATA"],"hermes","config.yaml"))); m=d.get("model",{}) or {}; print("Current primary mode:", m.get("default")); fbs=d.get("fallback_providers",[]) or []; prov=lambda e: e.get("provider_display") or ("cloudflare" if str(e.get("model","")).startswith("@cf/") else (e.get("provider") or "custom")); [print("Fallback:", prov(e), e.get("model")) for e in fbs[:10]]; rest=fbs[10:]; c=Counter(prov(e) for e in rest); print("... +", len(rest), "more:", ", ".join(f"{p} x{n}" for p,n in c.items())) if rest else None'
 ```
