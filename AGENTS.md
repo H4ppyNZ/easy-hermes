@@ -4,9 +4,9 @@ Windows-only wrapper: installer + free-model selector + scheduled tasks + nightl
 
 ## Layout
 
-Core: `hermes-setup.ps1` (installer), `select-models.py` (CLI entry point; sole writer of model.default + fallback_providers; implementation in `selector/`), `hermes-ollama-selector.py` (local Ollama, opt-in), `providers.py` (registry), `release_dates.py`, `safe_url.py`, `atomic_io.py`, `chain_delta.py`.
+Core: `hermes-setup.ps1` (installer), `select-models.py` (CLI entry point; sole writer of model.default + fallback_providers; implementation in `selector/`), `review_models.py` (generic model-chain review/selection; no model literals), `hermes-ollama-selector.py` (local Ollama, opt-in), `providers.py` (registry), `release_dates.py`, `safe_url.py`, `atomic_io.py`, `chain_delta.py`.
 Pollers: `pollers/poll_<provider>.py` + `poll_base.py` + `poll_template.py`.
-PowerShell tasks: see table below. Docs: `docs/`. Tests: `tests/` (91, pure, no network).
+PowerShell tasks: see table below. Docs: `docs/`. Tests: `tests/` (109, pure, no network).
 
 ## PowerShell scripts
 
@@ -14,9 +14,11 @@ PowerShell tasks: see table below. Docs: `docs/`. Tests: `tests/` (91, pure, no 
 |---|---|---|
 | `hermes-setup.ps1` | Installer + selector entry point | `-Yolo -Model -SkipInstall -SkipDocs -SelectorOnly -SchedulerOnly` |
 | `select-models.py` (py) | Live probe + promotion gate (CLI facade; impl in `selector/`) | `--dry-run --full --refresh --providers --set-default` |
+| `review_models.py` (py) | Generic primary/fallback/pinned chain review + per-job selection (no model literals) | `--report-only --scope all|primary|fallback|pinned --json` |
 | `Set-EnvKeys.ps1` | Writes provider keys to User env (secure prompt) | (none) |
 | `Set-NightlyTask.ps1` | Registers 3 AM nightly task | `-RunAt -HermesHome` |
 | `Set-HermesCronMonitor.ps1` | Registers 7:20 AM Hermes cron monitor | `-Schedule -Deliver` |
+| `Set-ModelReviewTask.ps1` | Registers/updates the model-review cron job | `-Schedule -Deliver -Scope -ReportOnly -Timeout -Delay -HermesHome` |
 | `NightlyRestartTask.ps1` | nightly: update → selector → gateway restart → extras | `-SkipUpdate -DryRun -ExtraTasks -ExtraTasksConfig` |
 | `MANIFEST.json` / `VERSION` | File set the installer syncs; regenerate with `python tools/gen_manifest.py` | — |
 
@@ -61,6 +63,8 @@ git add -A; git commit -m "..."; git push origin main
 
 - Hermes home: `%LOCALAPPDATA%/hermes` (config.yaml, cache, skills, cron)
 - Probe cache: `%LOCALAPPDATA%/hermes/cache/free_model_probe_cache.json`
+- Model review options/status: `%LOCALAPPDATA%/hermes/cron/model_review.json`,
+  `%LOCALAPPDATA%/hermes/cron/model_review_status.json`
 - Task names under `\Hermes\`; interactive-principal tasks only fire when logged on.
 
 ## Model/provider gotchas
