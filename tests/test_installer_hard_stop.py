@@ -55,6 +55,15 @@ Write-Host (Format-NoDefaultGuidance -Summary $summary)
     assert "no nightly task was registered" in r.stdout
 
 
+def test_guidance_lists_fetch_failures():
+    r = _probe("""
+$summary = @([pscustomobject]@{ provider='novita'; passed=0; error='connection reset'; listing_only=$false; key_set=$true })
+Write-Host (Format-NoDefaultGuidance -Summary $summary)
+""")
+    assert r.returncode == 0, r.stderr
+    assert "Could not run: Novita AI (connection reset)" in r.stdout
+
+
 def test_guidance_falls_back_when_summary_is_empty():
     r = _probe("Write-Host (Format-NoDefaultGuidance -Summary @())")
     assert r.returncode == 0, r.stderr

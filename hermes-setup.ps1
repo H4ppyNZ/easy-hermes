@@ -82,6 +82,7 @@ function Format-NoDefaultGuidance {
     param([object[]]$Summary = @())
 
     $needsKey = @($Summary | Where-Object { $_.error -and $_.error -like '*missing required API key*' })
+    $broken   = @($Summary | Where-Object { $_.error -and $_.error -notlike '*missing required API key*' })
     $keyless  = @($Summary | Where-Object { $_.listing_only -and -not $_.key_set })
     $silent   = @($Summary | Where-Object { $_.passed -eq 0 -and -not $_.error -and -not $_.listing_only })
 
@@ -89,6 +90,10 @@ function Format-NoDefaultGuidance {
     if ($needsKey.Count -gt 0) {
         $lines += "Needs an API key: $(( $needsKey | ForEach-Object { Get-ProviderLabel $_.provider } ) -join ', ')"
         $lines += "Set them with .\Set-EnvKeys.ps1, open a new terminal, then re-run with -SkipInstall."
+    }
+    if ($broken.Count -gt 0) {
+        $detail = ($broken | ForEach-Object { "$(Get-ProviderLabel $_.provider) ($($_.error))" }) -join '; '
+        $lines += "Could not run: $detail"
     }
     if ($keyless.Count -gt 0) {
         $lines += "No API key (listing only, so unverified): $(( $keyless | ForEach-Object { Get-ProviderLabel $_.provider } ) -join ', ')"
