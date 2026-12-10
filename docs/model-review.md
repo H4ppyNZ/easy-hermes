@@ -1,7 +1,7 @@
 # Model review job
 
 `review_models.py` is a generic, model-agnostic review/selection job for Hermes
-cron jobs. It contains no model names: every model comes from `config.yaml`,
+cron jobs and the nightly task's step 5. It contains no model names: every model comes from `config.yaml`,
 `cron/jobs.json`, or the status file. The same script works for any chain, any
 provider, and any number of fallbacks.
 
@@ -47,28 +47,32 @@ review job itself is unpinned and skipped; it reports the global chain.
 | `--delay SECONDS` | delay between probes (default 0.2) |
 
 `--report-only --scope primary` (etc.) probes only that slice; job selection is
-not evaluated in a scoped report-only run. The default cron job uses `all` and
-selection.
+not evaluated in a scoped report-only run. The nightly step 5 and the optional
+standalone cron use `all` and selection.
 
-## Cron registration
+## Nightly integration / optional standalone cron
 
-`Set-ModelReviewTask.ps1` copies `review_models.py` to
-`%HERMES_HOME%\scripts\review_models.py`, writes the run options to
-`%HERMES_HOME%\cron\model_review.json`, and creates/updates a no-agent Hermes
-cron job:
+The nightly task runs the review as step 5, after the gateway restart and extras:
+`NightlyRestartTask.ps1` calls `review_models.py` with the same venv/home and
+`--select`. It reviews the primary/all fallbacks/pinned jobs, selects/restores
+pins, writes `cron/model_review_status.json`, and never writes `config.yaml`;
+the nightly `select-models.py` remains the sole owner of the global chain. The
+report is logged to the Event Log/task output; the 7:20 monitor reads it.
+
+`Set-ModelReviewTask.ps1` is optional: it copies the script/options and can
+create a separate no-agent cron at 7:25 if you want a Discord-delivered report:
 
 ```powershell
 .\Set-ModelReviewTask.ps1 -Schedule '25 7 * * *' -Deliver 'discord:CHAT_ID'
 ```
 
-Default schedule is `25 7 * * *` (five minutes after the 7:20 morning job), so
-the morning run uses the previous review's result and the review updates the
-chain for the next day. Re-running the registrar updates the existing job rather
-than creating a duplicate. Use `-ReportOnly` to register a report-only job, or
-`-Scope primary|fallback|pinned` to change the report scope.
+Re-running the registrar updates the existing job rather than creating a
+duplicate. Use `-ReportOnly` to register a report-only job, or
+`-Scope primary|fallback|pinned` to change the report scope. The nightly step 5
+and the optional cron use `all` and selection by default.
 
-The job is no-agent: its stdout is the report, delivered directly. It does not
-run an LLM per probe.
+The optional job is no-agent: its stdout is the report, delivered directly. It
+does not run an LLM per probe.
 
 ## Status
 
@@ -86,17 +90,17 @@ pin once written.
 
 ## Credentials and rate limits
 
-Each probe is one tiny chat completion. The default run is once daily, so a
-27-entry chain costs 27 tiny probes per day plus any pins, sequential with a
-small delay. A 404/400/401/403/429/5xx is recorded as unavailable with the
+Each probe is one tiny chat completion. The nightly step 5 runs once daily (and
+the optional standalone cron defaults to once daily), so a 27-entry chain costs
+27 tiny probes per day plus any pins, sequential with a small delay. A 404/400/401/403/429/5xx is recorded as unavailable with the
 provider reason and retried on the next run; a 429 is not treated as a permanent
 rejection. The script suppresses repeated credential warnings from the Hermes
 resolver and compacts error bodies to one line.
 
-The review job never writes `config.yaml` and never changes the global default
-or fallback chain. The nightly `select-models.py` remains the single owner of
-those settings; the review job only adjusts individual cron jobs' effective
-models and reports the chain.
+The review (nightly step 5 or standalone job) never writes `config.yaml` and
+never changes the global default or fallback chain. The nightly
+`select-models.py` remains the single owner of those settings; the review only
+adjusts individual cron jobs' effective models and reports the chain.
 
 ## Tests
 
@@ -110,8 +114,9 @@ round-trips, secret redaction, and the HTTP probe path.
 
 ## Migration from an ad-hoc watchdog
 
-The old pinned-model watchdog can be removed once this job is registered. The
-review script reads `preferred_model` from the job record as a legacy pin, so an
-existing pinned job is picked up without manual edits; its effective model is
-preserved until the first review decides otherwise. Delete the old cron job and
-script after the new job has run successfully.
+The old pinned-model watchdog can be removed once the nightly step 5 (or the
+optional standalone job) has run successfully. The review script reads
+`preferred_model` from the job record as a legacy pin, so an existing pinned job
+is picked up without manual edits; its effective model is preserved until the
+first review decides otherwise. Delete the old cron job and script after the
+new review has run successfully.

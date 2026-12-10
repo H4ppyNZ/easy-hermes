@@ -8,7 +8,7 @@ Everything it does is written to the Windows Event Log under the source
 `NightlyRestartTask`; the Hermes cron job "NightlyRestart monitor" reads that log
 each morning and reports the outcome.
 
-## The four steps
+## The five steps
 
 | # | Step | Notes |
 |---|---|---|
@@ -16,9 +16,11 @@ each morning and reports the outcome.
 | 2 | `select-models.py --hermes-home <home> --full` | probes free models, applies the promotion gate, rewrites `model.default` + `fallback_providers`. Add `--dry-run` with `-DryRun` |
 | 3 | `hermes gateway restart` | runs **after** step 2 so the new default takes effect. Skipped under `-DryRun` |
 | 4 | Extra tasks | from `extra-tasks.ps1` and/or `-ExtraTasks` (this document) |
+| 5 | `review_models.py` | probes the primary/all fallbacks/pinned jobs, selects/restores pins, writes `cron/model_review_status.json`; never writes `config.yaml` |
 
 Step 2 before step 3 is deliberate: restarting the gateway first would leave the
-old model in use until the following night.
+old model in use until the following night. Step 5 runs after step 3 so the
+gateway is up when the review updates pinned jobs.
 
 ## Extra tasks (step 4)
 
@@ -122,6 +124,20 @@ recur.
   characters, because `Write-EventLog` rejects anything longer).
 - A config file that cannot be parsed is logged as an error; it does not abort
   the nightly run.
+- Step 5 runs after extras; a non-zero review exit sets the task error, while
+  unavailable models alone do not fail it (the review exits 0).
+
+## Model review (step 5)
+
+Step 5 runs `review_models.py` after the extras, using the same venv/home. It
+reviews the primary/all fallbacks/pinned jobs, selects the first available for
+pinned jobs, restores the pin when it recovers, and writes
+`cron/model_review_status.json`. It never writes `config.yaml`; the nightly
+`select-models.py` remains the sole owner of the global default/fallback chain.
+It defaults to selecting; `--report-only` is read-only. The report is in the
+Event Log/task output; the 7:20 monitor reads it. The old separate cron job was
+removed; `Set-ModelReviewTask.ps1` remains optional for a standalone cron or
+manual run.
 
 ## Troubleshooting
 

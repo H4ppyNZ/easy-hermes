@@ -486,22 +486,23 @@ template, OOM on load).
 
 ## Scheduled tasks and nightly maintenance
 
-`hermes-setup.ps1` registers the two core tasks below (the optional model review job is registered separately by `Set-ModelReviewTask.ps1` and is not part of the installer), both under the `\Hermes\` task
+`hermes-setup.ps1` registers the two core tasks below, both under the `\Hermes\` task
 folder:
 
 | Task | Script | When |
 |---|---|---|
 | `Nightly Restart` | `Set-NightlyTask.ps1` → `NightlyRestartTask.ps1` | 3:00 AM daily |
 | `NightlyRestart monitor` | `Set-HermesCronMonitor.ps1` (Hermes cron job) | 7:20 AM daily |
-| `Model review` (optional) | `Set-ModelReviewTask.ps1` -> `review_models.py` (Hermes cron job) | 7:25 AM daily |
 
 There is deliberately **one** owner of the model chain. A second selector task
 would probe the free tier twice a night and feed the promotion gate duplicate
-observations, so no standalone selector task is registered. The optional review
-job does not write `config.yaml`; it reports the chain and adjusts individual
-jobs' effective models.
+observations, so no standalone selector task is registered. The model review
+(step 5 of Nightly Restart, or an optional standalone cron) does not write
+`config.yaml`; it reports the chain and adjusts individual jobs' effective
+models. The nightly step 5 logs its report to the Event Log; the optional
+standalone cron can deliver it to Discord.
 
-### The four nightly steps
+### The five nightly steps
 
 `NightlyRestartTask.ps1` runs, in order:
 
@@ -509,10 +510,12 @@ jobs' effective models.
 2. `select-models.py --hermes-home <home> --full`
 3. `hermes gateway restart`
 4. your extra tasks
+5. `review_models.py` (primary/all fallbacks/pinned jobs; selects/restores pins; writes status; never writes `config.yaml`)
 
 **Step 3 runs after step 2 on purpose.** The gateway must restart *after*
 `config.yaml` is rewritten, or the new default does not take effect until the
-following night. Everything is logged to the Windows Event Log under source
+following night. Step 5 runs after step 3 so the gateway is up when the review
+updates pinned jobs. Everything is logged to the Windows Event Log under source
 `NightlyRestartTask`.
 
 ### Extra tasks (step 4)
@@ -543,15 +546,19 @@ events" as a failure condition worth investigating, whitelists known benign
 noise, checks the pinned-vs-installed cua-driver version, and reports the current
 model chain. Its prompt lives at `cron/nightly-monitor-prompt.txt`.
 
-### Model review (optional)
+### Model review (step 5, optional standalone cron)
 
 `review_models.py` is a generic, model-agnostic reviewer/selector for the global
-chain (primary + every fallback in order) and pinned job models. It probes each
+chain (primary + every fallback in order) and pinned job models. It is step 5
+of `NightlyRestartTask.ps1`: after the gateway restart/extras it probes each
 model once, selects the first available for pinned jobs, and restores the pin
-when it recovers. It contains no hard-coded model names. The registrar copies
+when it recovers. It contains no hard-coded model names. It never writes
+`config.yaml`; the nightly `select-models.py` remains the sole owner of the
+global chain. The registrar copies
 the script to `%HERMES_HOME%\scripts\`, writes
-`%HERMES_HOME%\cron\model_review.json`, and creates a no-agent cron job at
-7:25 AM by default:
+`%HERMES_HOME%\cron\model_review.json`, and can create a separate no-agent cron job at
+7:25 AM if you want a Discord-delivered report. The nightly step 5 logs the
+report to the Event Log; the 7:20 monitor reads it:
 
 ```powershell
 .\Set-ModelReviewTask.ps1 -Deliver 'discord:CHAT_ID'
@@ -569,8 +576,8 @@ job is safe to re-run (it updates rather than duplicating). Details:
 .\Set-NightlyTask.ps1 -HermesHome 'C:\path\to\hermes'
 .\Set-HermesCronMonitor.ps1                # 7:20 AM, local delivery
 .\Set-HermesCronMonitor.ps1 -Deliver 'discord:1234567890'
-.\Set-ModelReviewTask.ps1                  # 7:25 AM, local delivery
-.\Set-ModelReviewTask.ps1 -Deliver 'discord:1234567890'
+.\Set-ModelReviewTask.ps1                  # optional standalone 7:25 AM cron
+.\Set-ModelReviewTask.ps1 -Deliver 'discord:1234567890'  # optional Discord cron
 ```
 
 > **Interactive principal.** Both Windows tasks are registered to run only when the
@@ -605,9 +612,9 @@ atomic_io.py                  atomic writes + cross-process file locks
 chain_delta.py                chain diffs for weight tuning
 Set-EnvKeys.ps1               secure provider-key prompts → user env
 Set-NightlyTask.ps1           registers the nightly task
-NightlyRestartTask.ps1        the four-step nightly job
+NightlyRestartTask.ps1        the five-step nightly job (includes model review)
 Set-HermesCronMonitor.ps1     registers the morning Hermes cron monitor
-Set-ModelReviewTask.ps1       registers/updates the model-review cron job
+Set-ModelReviewTask.ps1       optional standalone model-review cron registrar
 cron/                         monitor prompt; model-review options/status at runtime
 tools/                        gen_manifest.py, check_repo_health.py
 tests/                        109 pure tests, no network

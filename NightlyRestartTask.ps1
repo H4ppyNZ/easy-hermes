@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
 Nightly restart task: updates Hermes, updates the fallback/default model chain,
-restarts the gateway, then runs additional maintenance.
+restarts the gateway, runs extras, then runs the model review.
 
 .DESCRIPTION
 Runs, in order:
@@ -14,13 +14,16 @@ Runs, in order:
   3. hermes gateway restart  (so the new model/default is picked up)
   4. Any extra tasks from extra-tasks.ps1 (gitignored, next to this script)
      and the -ExtraTasks parameter
+  5. review_models.py (review the primary/all fallbacks/pinned jobs, select or
+       restore pins, write cron/model_review_status.json; never writes config.yaml)
 
 Everything is logged to the Windows Event Log under source 'NightlyRestartTask'.
 
 DESIGN NOTES (why it is written this way)
   * Step 2 runs BEFORE step 3 on purpose. The gateway must restart AFTER
-    config.yaml is rewritten, or the new default does not take effect until the
-    following night.
+      config.yaml is rewritten, or the new default does not take effect until the
+      following night. Step 5 runs AFTER step 3 so the gateway is up when the
+      review updates pinned jobs.
   * The script path lives under the Hermes home, NOT under cache/scratch/
     (which is pruned after 24h idle) and not in a repo checkout.
   * Write-EventLog truncates messages to 32766 bytes; a long probe run easily
@@ -327,12 +330,19 @@ function Resolve-ExtraTasks {
 $pythonPath   = Join-Path $HermesHome "hermes-agent\venv\Scripts\python.exe"
 $selectorPy   = Join-Path $PSScriptRoot 'select-models.py'
 $hermesExe    = Join-Path $HermesHome "hermes-agent\venv\Scripts\hermes.exe"
+$reviewPy     = Join-Path $PSScriptRoot 'review_models.py'
+if (-not (Test-Path -LiteralPath $reviewPy)) {
+    $reviewPy = Join-Path $HermesHome 'easy-hermes\review_models.py'
+}
+if (-not (Test-Path -LiteralPath $reviewPy)) {
+    $reviewPy = Join-Path $HermesHome 'scripts\review_models.py'
+}
 
-# All three must exist: python runs the selector, that script is the
-# model-chain step itself, and hermes.exe drives steps 1 and 3. A missing
-# hermes.exe previously slipped through here and only surfaced as a failed
-# step 1/step 3 later in the run.
-foreach ($p in @($pythonPath, $selectorPy, $hermesExe)) {
+# All four must exist: python runs the selector and the review, that script is
+# the model-chain step itself, hermes.exe drives steps 1 and 3, and the review
+# script is step 5. A missing hermes.exe previously slipped through here and
+# only surfaced as a failed step 1/step 3 later in the run.
+foreach ($p in @($pythonPath, $selectorPy, $hermesExe, $reviewPy)) {
     if (-not (Test-Path -LiteralPath $p)) {
         Write-LogError "Required path missing: $p"
         throw "Nightly restart aborted: $p not found"
@@ -343,9 +353,9 @@ Write-Log "=== Nightly restart starting (HermesHome=$HermesHome) ==="
 
 # -- Step 1: Update Hermes (without gateway restart) --
 if ($SkipUpdate) {
-    Write-Log "Step 1/4: SKIPPED (hermes update) - -SkipUpdate"
+    Write-Log "Step 1/5: SKIPPED (hermes update) - -SkipUpdate"
 } else {
-    Write-Log "Step 1/4: Starting Hermes update..."
+    Write-Log "Step 1/5: Starting Hermes update..."
     $r = Invoke-Native -Exe $hermesExe -Arguments @('update', '--no-gateway-restart', '--yes')
     Write-Log "Hermes update output: $($r.Output)"
     if ($r.ExitCode -ne 0) {
@@ -354,7 +364,7 @@ if ($SkipUpdate) {
 }
 
 # -- Step 2: Refresh free-model chain + apply the promotion gate --
-Write-Log "Step 2/4: Updating fallback/default model chain..."
+Write-Log "Step 2/5: Updating fallback/default model chain..."
 
 # Refresh a stale Nous token BEFORE the selector so it probes live data instead
 # of the metadata cache. Non-fatal by design: a missing/unparsable home, a
@@ -443,9 +453,9 @@ if ($r.ExitCode -ne 0) {
 
 # -- Step 3: Restart gateway (AFTER config.yaml is rewritten) --
 if ($DryRun) {
-    Write-Log "Step 3/4: SKIPPED gateway restart (dry run - config was not written)"
+    Write-Log "Step 3/5: SKIPPED gateway restart (dry run - config was not written)"
 } else {
-    Write-Log "Step 3/4: Restarting Hermes gateway..."
+    Write-Log "Step 3/5: Restarting Hermes gateway..."
     $r = Invoke-Native -Exe $hermesExe -Arguments @('gateway', 'restart')
     Write-Log "Gateway restart output: $($r.Output)"
     if ($r.ExitCode -ne 0) {
@@ -482,7 +492,7 @@ function Invoke-ExtraTasks {
     #>
     param($Tasks)
 
-    Write-Log "Step 4/4: Running $(@($Tasks).Count) additional task(s)..."
+    Write-Log "Step 4/5: Running $(@($Tasks).Count) additional task(s)..."
     $i = 0
     foreach ($task in @($Tasks)) {
         $i++
@@ -540,6 +550,21 @@ function Invoke-ExtraTasks {
 # after '&' in a pipeline element produced an object that was not valid."
 $otherTasks = @(Resolve-ExtraTasks -Data $configData -ConfigDir $extraTasksDir -ExtraTasks $ExtraTasks)
 Invoke-ExtraTasks -Tasks $otherTasks
+
+# -- Step 5: Model review --
+# Runs after the gateway restart and extras so pinned-job updates have a live
+# gateway. The review selects by default; --report-only would be read-only.
+# It never writes config.yaml; the nightly select-models.py owns that.
+if ($DryRun) {
+    Write-Log "Step 5/5: Model review SKIPPED (dry run)"
+} else {
+    Write-Log "Step 5/5: Running model review..."
+    $r = Invoke-Native -Exe $pythonPath -Arguments @($reviewPy, '--hermes-home', $HermesHome, '--select')
+    Write-Log "Model review output: $($r.Output)"
+    if ($r.ExitCode -ne 0) {
+        Write-LogError "review_models.py exited with code $($r.ExitCode)"
+    }
+}
 
 if ($script:HadError) {
     Write-Log "=== Nightly restart COMPLETED WITH ERRORS ==="
