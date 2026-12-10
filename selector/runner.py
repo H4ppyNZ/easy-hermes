@@ -63,18 +63,21 @@ def _process_provider(slug, cfg, *, ranking, reasoning_mode, top_n, args, banned
         _buf.clear()
 
     _print(f"\n=== {cfg['display']} ({slug}) ===")
+    key, _ = providers.get_api_key(cfg)
     ok, vnote = providers.validate_key(cfg)
     if not ok:
         _print(f"  key validation failed: {vnote}")
         _flush()
-        return passing_list, probed_list, {"provider": slug, "fetched": 0, "passed": 0, "error": vnote}
+        return passing_list, probed_list, {"provider": slug, "fetched": 0, "passed": 0, "error": vnote,
+                                           "key_set": key is not None, "listing_only": False}
     if vnote and vnote != "no key required":
         _print(f"  {vnote}")
     models, err = fetch_provider(slug, cfg)
     if err:
         _print(f"  fetch error: {err}")
         _flush()
-        return passing_list, probed_list, {"provider": slug, "fetched": 0, "passed": 0, "error": err}
+        return passing_list, probed_list, {"provider": slug, "fetched": 0, "passed": 0, "error": err,
+                                      "key_set": key is not None, "listing_only": False}
 
     models = [m for m in (models or []) if not is_banned(m.get("id") if isinstance(m, dict) else m, banned)]
     for m in models:
@@ -86,8 +89,6 @@ def _process_provider(slug, cfg, *, ranking, reasoning_mode, top_n, args, banned
             approx_ctx = approximate_context(m)
             if approx_ctx is not None:
                 m["context_window"] = approx_ctx
-
-    key, _ = providers.get_api_key(cfg)
 
     # Boosted models keep their sort boost for ranking, but they must prove
     # they are functional RIGHT NOW to stay in the passing/fallback chain.
@@ -126,7 +127,7 @@ def _process_provider(slug, cfg, *, ranking, reasoning_mode, top_n, args, banned
                                "fail_note": "listing-only (no probe)", "release_date": m.get("_release_date")})
         _flush()
         return passing_list, probed_list, {"provider": slug, "fetched": len(models), "probed": 0,
-                                           "passed": 0}
+                                           "passed": 0, "key_set": key is not None, "listing_only": True}
 
     _print(f"  fetched {len(models)} candidate(s)")
     cf = cfg.get("chat_filter")
@@ -206,7 +207,8 @@ def _process_provider(slug, cfg, *, ranking, reasoning_mode, top_n, args, banned
 
     _flush()
     return passing_list, probed_list, {"provider": slug, "fetched": len(models), "probed": len(cands),
-                                       "passed": passed_here}
+                                       "passed": passed_here, "key_set": key is not None,
+                                       "listing_only": _listing_only}
 
 
 def _nous_cred_state(cred, now=None):
@@ -290,6 +292,7 @@ def main():
     ap.add_argument("--providers", help="Comma-separated provider slugs")
     ap.add_argument("--apply", action="store_true", help="Write config")
     ap.add_argument("--json", action="store_true", help="Emit JSON summary")
+    ap.add_argument("--json-out", metavar="PATH", help="Also write the JSON summary to PATH")
     ap.add_argument("--top", type=int, help="Override probe budget")
     ap.add_argument("--full", action="store_true", help="Probe every candidate (ignore top-N budget)")
     ap.add_argument("--set-weight", action="append", metavar="KEY=VALUE",
@@ -710,7 +713,7 @@ def main():
         rt_s = f"  resp={rt}ms" if isinstance(rt, int) else ""
         print(f"  {i}. [{m['_provider']}] {m['id']}  ctx={m.get('context_window')}  score={m.get('_score')}  release={m.get('_release_date')}{rt_s}")
 
-    if args.json:
+    if args.json or getattr(args, "json_out", None):
         payload = {
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "top_n": top_n,
@@ -730,7 +733,12 @@ def main():
             ],
             "summary": summary,
         }
-        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        if args.json:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        if getattr(args, "json_out", None):
+            import atomic_io
+            atomic_io.atomic_write_json(args.json_out, payload, indent=2)
+            print(f"Wrote {args.json_out}")
 
     if not all_passing:
         print("\nNo models passed probing -- config untouched.")

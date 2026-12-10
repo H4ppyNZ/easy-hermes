@@ -60,6 +60,73 @@ function Write-Ok($msg)   { Write-Host "    [ok] $msg" -ForegroundColor Green }
 function Write-Info($msg) { Write-Host "    $msg" -ForegroundColor Gray }
 function Write-Warn($msg) { Write-Host "    [warn] $msg" -ForegroundColor Yellow }
 
+# Human provider name for the installer's guidance (slugs come from providers.py).
+function Get-ProviderLabel {
+    param([string]$Slug)
+    switch ($Slug) {
+        'openrouter'   { 'OpenRouter' }
+        'nvidia'       { 'NVIDIA NIM' }
+        'gemini'       { 'Google AI Studio' }
+        'ollama-cloud' { 'Ollama Cloud' }
+        'novita'       { 'Novita AI' }
+        'nous'         { 'Nous Portal' }
+        'ollama-local' { 'Local Ollama' }
+        'cloudflare'   { 'Cloudflare Workers AI' }
+        default        { $Slug }
+    }
+}
+
+# Plain-language reason the selector left model.default unset, built from the
+# selector's per-provider summary (--json-out). Pure: data in, text out.
+function Format-NoDefaultGuidance {
+    param([object[]]$Summary = @())
+
+    $needsKey = @($Summary | Where-Object { $_.error -and $_.error -like '*missing required API key*' })
+    $keyless  = @($Summary | Where-Object { $_.listing_only -and -not $_.key_set })
+    $silent   = @($Summary | Where-Object { $_.passed -eq 0 -and -not $_.error -and -not $_.listing_only })
+
+    $lines = @()
+    if ($needsKey.Count -gt 0) {
+        $lines += "Needs an API key: $(( $needsKey | ForEach-Object { Get-ProviderLabel $_.provider } ) -join ', ')"
+        $lines += "Set them with .\Set-EnvKeys.ps1, open a new terminal, then re-run with -SkipInstall."
+    }
+    if ($keyless.Count -gt 0) {
+        $lines += "No API key (listing only, so unverified): $(( $keyless | ForEach-Object { Get-ProviderLabel $_.provider } ) -join ', ')"
+    }
+    if ($silent.Count -gt 0) {
+        $lines += "Answered nothing: $(( $silent | ForEach-Object { Get-ProviderLabel $_.provider } ) -join ', ')"
+    }
+    if ($lines.Count -eq 0) {
+        $lines += "No free model answered the probe cleanly."
+    }
+    $lines += "Nothing was written and no nightly task was registered."
+    $lines += "Fix the cause above, then re-run with -SkipInstall (skips the reinstall), or pin a model yourself with: hermes model"
+    return ($lines -join "`n")
+}
+
+# The installer must never finish with no model.default: the runtime silently
+# substitutes the provider's PAID model. Declining the selector (guided mode)
+# is the operator's choice, so that only warns.
+function Assert-HasDefault {
+    param(
+        [string]$CurrentDefault = '',
+        [object[]]$Summary = @(),
+        [bool]$SelectorRan = $true
+    )
+
+    if ($CurrentDefault) {
+        Write-Ok "model.default -> $CurrentDefault"
+        return
+    }
+    if (-not $SelectorRan) {
+        Write-Warn "model.default is unset and the selector was declined. Hermes will silently fall back to the provider's paid model until you pick one: hermes model"
+        return
+    }
+    Write-Warn "No free model is installed as default, so Hermes would silently use the provider's paid model."
+    Write-Host (Format-NoDefaultGuidance -Summary $Summary)
+    throw "model.default is still unset after the selector ran. Fix the cause above, re-run with -SkipInstall, or pin one with: hermes model"
+}
+
 # --- 0. execution policy check ----------------------------------------------
 # Report (don't change) the effective ExecutionPolicy. The irm | iex one-liner
 # works regardless (memory-based, not file-based), but a friend who downloads
@@ -539,6 +606,9 @@ if (-not $Yolo) {
     $runSelector = ($sel -ne 'n')
 }
 
+# Machine-readable per-provider summary for the no-default diagnosis below.
+$selectionJson = $null
+
 if ($runSelector) {
     Write-Step "Model selector (live probe of the free tier)"
     # The venv lives inside the hermes install dir. Derive it from HERMES_HOME,
@@ -608,12 +678,17 @@ if ($runSelector) {
     # but a caller without this env var used to crash it under cp1252.
     $env:PYTHONUTF8 = '1'
     $selectorArgs = @($selectorPy, '--hermes-home', $HermesHome, '--full')
-    # Bootstrap: with NO incumbent in model.default the gate's 2-clean-pass
-    # margin would decline to promote anything, leaving the default unset --
-    # and the runtime then resolves an unset default to the provider's PAID
-    # model (z-ai/glm-5.2, ~$0.9/1M) in silence. There is no incumbent to
-    # protect on a virgin config, so one clean pass is the right bar; every
-    # later nightly run goes back to the default margin of 2.
+        # Machine-readable summary for the no-default diagnosis (guidance + which
+            # providers need keys). Written even when nothing passes, so the installer
+            # can explain the failure instead of guessing.
+            $selectionJson = Join-Path $env:TEMP "easy-hermes-selection-$PID.json"
+            if (Test-Path -LiteralPath $selectionJson) { Remove-Item -LiteralPath $selectionJson -Force -ErrorAction SilentlyContinue }
+            $selectorArgs += @('--json-out', $selectionJson)
+            # First run: there is no incumbent to protect, and the gate already promotes
+            # the best available model at the default margin of 2 (see choose_default's
+            # bootstrap). --promotion-margin 1 is belt-and-braces, not what makes the
+            # first run work. What we must avoid is finishing with model.default unset:
+            # the runtime then resolves it to the provider's PAID model in silence.
     if (-not (Get-CurrentDefault)) {
         $selectorArgs += @('--promotion-margin', '1')
         Write-Info "No model.default yet: promoting the newest model that passes cleanly tonight."
@@ -629,17 +704,20 @@ if ($runSelector) {
 
 # A run that finished with no model.default is not a harmless gap: the runtime
 # silently substitutes the provider's PAID model (z-ai/glm-5.2, ~$0.9/1M).
-# After the selector ran and still produced nothing, that is a failure -- stop.
-# When the selector was declined (guided only), warn and let the operator fix
-# it themselves rather than killing their interactive session.
-if (-not (Get-CurrentDefault)) {
-    if ($runSelector) {
-        throw "model.default is still unset after the selector ran -- refusing to leave a config that would silently bill a paid model. Re-run the selector, or pin one with: hermes model"
+# After the selector ran and still produced nothing, that is a failure -- stop,
+# with a diagnosis and a re-run path. When the selector was declined (guided
+# only), warn and let the operator fix it themselves.
+$summary = @()
+if ($selectionJson -and (Test-Path -LiteralPath $selectionJson -PathType Leaf)) {
+    try {
+        $payload = Get-Content -Raw -LiteralPath $selectionJson | ConvertFrom-Json
+        if ($payload.summary) { $summary = @($payload.summary) }
+    } catch {
+        Write-Warn "Could not read the selector summary ($($_.Exception.Message)); continuing without per-provider detail."
     }
-    Write-Warn "model.default is unset and the selector was declined. Hermes will silently fall back to the provider's paid model until you pick one: hermes model"
-} else {
-    Write-Ok "model.default -> $(Get-CurrentDefault)"
+    Remove-Item -LiteralPath $selectionJson -Force -ErrorAction SilentlyContinue
 }
+Assert-HasDefault -CurrentDefault (Get-CurrentDefault) -Summary $summary -SelectorRan $runSelector
 
 # --- 6. connectors ----------------------------------------------------------
 # Hermes can connect to messaging platforms (Discord, WhatsApp, Telegram, Slack,

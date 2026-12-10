@@ -617,7 +617,7 @@ Set-HermesCronMonitor.ps1     registers the morning Hermes cron monitor
 Set-ModelReviewTask.ps1       optional standalone model-review cron registrar
 cron/                         monitor prompt; model-review options/status at runtime
 tools/                        gen_manifest.py, check_repo_health.py
-tests/                        113 pure tests, no network
+tests/                        120 pure tests, no network
 docs/                         design and operations notes
 MANIFEST.json / VERSION       the file set the installer syncs
 ```
@@ -636,7 +636,7 @@ Further reading:
 ## Development
 
 ```bash
-python -m pytest -q                       # 113 tests, no network
+python -m pytest -q                       # 120 tests, no network
 python tools/check_repo_health.py         # pre-push gate
 python tools/gen_manifest.py              # regenerate MANIFEST.json + VERSION
 ```
@@ -685,6 +685,13 @@ lines: `key validation failed`, `401`, `403`, `404` (account-gated) and
 **"Optional provider keys not set"** at the end of a run.
 Expected on a fresh machine. Run `Set-EnvKeys.ps1`, open a new terminal, then
 re-run with `--refresh`.
+
+**The installer stops with "No free model is installed as default."**
+Nothing answered cleanly, so Hermes would otherwise use a paid model. The
+message names the providers that need a key and those that answered nothing.
+Set keys with `.\Set-EnvKeys.ps1`, open a new terminal, then re-run with
+`-SkipInstall` (it skips the reinstall), or pin a model with `hermes model`.
+No nightly task is registered on this path, so nothing retries until you do.
 
 **The default model never changes.**
 By design — it needs 2 consecutive clean passes and a challenger 7 days newer.
