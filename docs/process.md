@@ -50,10 +50,10 @@ Set in Windows user env (`HKEY_CURRENT_USER\Environment`):
 
 ## Selector ownership
 
-- `select-models.py` is the central multi-provider selector.
-- `select-models.py` is the existing Nous-specific selector (primary-slot authority).
+- `select-models.py` is the single writer of `model.default` and
+  `fallback_providers` (implementation in `selector/`).
+- `hermes-model-selector.py` was deleted; there is no second selector to merge.
 - `hermes-ollama-selector.py` is local Ollama (fallbacks/optional default).
-- Merge owner for `model.default`: see `selector-intention.md` "Review" section; not merged yet.
 
 ## Scheduler notes
 
