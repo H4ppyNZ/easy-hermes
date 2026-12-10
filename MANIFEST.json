@@ -18,6 +18,7 @@
     "pollers/poll_openrouter.py",
     "providers.py",
     "release_dates.py",
+    "review_models.py",
     "safe_url.py",
     "select-models.py",
     "selector/__init__.py",
@@ -35,6 +36,7 @@
     "Set-NightlyTask.ps1",
     "NightlyRestartTask.ps1",
     "Set-HermesCronMonitor.ps1",
+    "Set-ModelReviewTask.ps1",
     "Set-EnvKeys.ps1"
   ],
   "data": [

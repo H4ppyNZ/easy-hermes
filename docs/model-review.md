@@ -1,0 +1,117 @@
+# Model review job
+
+`review_models.py` is a generic, model-agnostic review/selection job for Hermes
+cron jobs. It contains no model names: every model comes from `config.yaml`,
+`cron/jobs.json`, or the status file. The same script works for any chain, any
+provider, and any number of fallbacks.
+
+## What it reviews
+
+For a job with a pin, the order is:
+
+1. the job's pinned model (`preferred_model`/`preferred_provider`, or the status
+   file's `pinned_model`/`pinned_provider` after the first run)
+2. the global default/primary (`config.yaml` -> `model.default` / `model.provider`)
+3. every `fallback_providers` entry, in list order
+
+For a job without a pin, the global primary and all fallbacks are reported; the
+job is not modified. A job's effective model is its `model`/`provider`. Its pin
+is `preferred_model`/`preferred_provider` when present, otherwise the job's own
+model/provider (or the status pin from an earlier run).
+
+The script probes each unique model once with a tiny 1-token chat completion.
+For a pinned job it selects the first available model:
+
+- pin available -> switch the job back to the pin ("jumps up")
+- pin down, some fallback available -> switch to the first available fallback
+- nothing available -> leave the current model and mark the job
+  `all_unavailable` in the report/status
+
+Unpinned jobs are reported from the global chain but are not modified. The
+review job itself is unpinned and skipped; it reports the global chain.
+
+## Modes
+
+| Command | Behavior |
+|---|---|
+| `python review_models.py` | select the first available model for pinned jobs (default) |
+| `--report-only` | do not change jobs; report the desired model |
+| `--scope all` | report primary + all fallbacks + pins (default) |
+| `--scope primary` | report only the global primary |
+| `--scope fallback` | report only the fallback list, in order |
+| `--scope pinned` | report only pinned model(s) |
+| `--json` | emit JSON instead of the human report |
+| `--hermes-home PATH` | use a different Hermes home |
+| `--status PATH` | use a different status file |
+| `--timeout SECONDS` | per-probe timeout (default 20) |
+| `--delay SECONDS` | delay between probes (default 0.2) |
+
+`--report-only --scope primary` (etc.) probes only that slice; job selection is
+not evaluated in a scoped report-only run. The default cron job uses `all` and
+selection.
+
+## Cron registration
+
+`Set-ModelReviewTask.ps1` copies `review_models.py` to
+`%HERMES_HOME%\scripts\review_models.py`, writes the run options to
+`%HERMES_HOME%\cron\model_review.json`, and creates/updates a no-agent Hermes
+cron job:
+
+```powershell
+.\Set-ModelReviewTask.ps1 -Schedule '25 7 * * *' -Deliver 'discord:CHAT_ID'
+```
+
+Default schedule is `25 7 * * *` (five minutes after the 7:20 morning job), so
+the morning run uses the previous review's result and the review updates the
+chain for the next day. Re-running the registrar updates the existing job rather
+than creating a duplicate. Use `-ReportOnly` to register a report-only job, or
+`-Scope primary|fallback|pinned` to change the report scope.
+
+The job is no-agent: its stdout is the report, delivered directly. It does not
+run an LLM per probe.
+
+## Status
+
+`%HERMES_HOME%\cron\model_review_status.json` records:
+
+- the global chain and each model's result
+- per managed job: pin, effective model, desired model, health (`ok`,
+  `unavailable`, `all_unavailable`, `error`, `not_managed`), whether it changed
+  or would change, and the last check
+
+The job's `model`/`provider` is the effective model. The pin lives in the status
+file after the first run; `preferred_model`/`preferred_provider` in the job
+record is read as a legacy/migration source. The status file is the authoritative
+pin once written.
+
+## Credentials and rate limits
+
+Each probe is one tiny chat completion. The default run is once daily, so a
+27-entry chain costs 27 tiny probes per day plus any pins, sequential with a
+small delay. A 404/400/401/403/429/5xx is recorded as unavailable with the
+provider reason and retried on the next run; a 429 is not treated as a permanent
+rejection. The script suppresses repeated credential warnings from the Hermes
+resolver and compacts error bodies to one line.
+
+The review job never writes `config.yaml` and never changes the global default
+or fallback chain. The nightly `select-models.py` remains the single owner of
+those settings; the review job only adjusts individual cron jobs' effective
+models and reports the chain.
+
+## Tests
+
+```powershell
+python -m pytest tests/test_review_models.py -q
+```
+
+No network: the tests use synthetic models and monkeypatched probes. They cover
+chain order/dedup, pin-first selection, fallback selection, jump-back, status
+round-trips, secret redaction, and the HTTP probe path.
+
+## Migration from an ad-hoc watchdog
+
+The old pinned-model watchdog can be removed once this job is registered. The
+review script reads `preferred_model` from the job record as a legacy pin, so an
+existing pinned job is picked up without manual edits; its effective model is
+preserved until the first review decides otherwise. Delete the old cron job and
+script after the new job has run successfully.

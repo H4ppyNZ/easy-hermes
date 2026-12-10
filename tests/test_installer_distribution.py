@@ -79,6 +79,12 @@ def test_manifest_covers_every_local_import_of_the_entry_point():
                     break
 
 
+def test_manifest_includes_model_review_files():
+    listed = set(_all_files())
+    assert "review_models.py" in listed
+    assert "Set-ModelReviewTask.ps1" in listed
+
+
 def test_one_liner_file_set_runs_the_selector(tmp_path):
     """The files a one-liner user ends up with must be enough to run it.
 

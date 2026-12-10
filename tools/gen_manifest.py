@@ -38,13 +38,14 @@ POWERSHELL = [
     "Set-NightlyTask.ps1",
     "NightlyRestartTask.ps1",
     "Set-HermesCronMonitor.ps1",
+    "Set-ModelReviewTask.ps1",
     "Set-EnvKeys.ps1",
 ]
 DATA = ["cron/nightly-monitor-prompt.txt"]
-# Files loaded at import time by computed path rather than by an import
-# statement, so no AST walk can see them. pollers/poll_ollama_local.py does
-# spec_from_file_location(<repo>/hermes-ollama-selector.py) at module level.
-EXTRA = ["hermes-ollama-selector.py"]
+# Files not reachable by walking imports from select-models.py:
+# hermes-ollama-selector.py is loaded by computed path; review_models.py is a
+# standalone cron script. Both must be in the one-liner file set.
+EXTRA = ["hermes-ollama-selector.py", "review_models.py"]
 # Modules provided by the environment rather than shipped from this repo:
 # third-party packages available to the Hermes venv, plus the Hermes install's
 # own utils.py -- hermes-ollama-selector.py imports it for comment-preserving

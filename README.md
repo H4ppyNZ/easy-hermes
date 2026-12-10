@@ -486,17 +486,20 @@ template, OOM on load).
 
 ## Scheduled tasks and nightly maintenance
 
-`hermes-setup.ps1` registers exactly two things, both under the `\Hermes\` task
+`hermes-setup.ps1` registers the two core tasks below (the optional model review job is registered separately by `Set-ModelReviewTask.ps1` and is not part of the installer), both under the `\Hermes\` task
 folder:
 
 | Task | Script | When |
 |---|---|---|
 | `Nightly Restart` | `Set-NightlyTask.ps1` → `NightlyRestartTask.ps1` | 3:00 AM daily |
 | `NightlyRestart monitor` | `Set-HermesCronMonitor.ps1` (Hermes cron job) | 7:20 AM daily |
+| `Model review` (optional) | `Set-ModelReviewTask.ps1` -> `review_models.py` (Hermes cron job) | 7:25 AM daily |
 
 There is deliberately **one** owner of the model chain. A second selector task
 would probe the free tier twice a night and feed the promotion gate duplicate
-observations, so no standalone selector task is registered.
+observations, so no standalone selector task is registered. The optional review
+job does not write `config.yaml`; it reports the chain and adjusts individual
+jobs' effective models.
 
 ### The four nightly steps
 
@@ -540,6 +543,24 @@ events" as a failure condition worth investigating, whitelists known benign
 noise, checks the pinned-vs-installed cua-driver version, and reports the current
 model chain. Its prompt lives at `cron/nightly-monitor-prompt.txt`.
 
+### Model review (optional)
+
+`review_models.py` is a generic, model-agnostic reviewer/selector for the global
+chain (primary + every fallback in order) and pinned job models. It probes each
+model once, selects the first available for pinned jobs, and restores the pin
+when it recovers. It contains no hard-coded model names. The registrar copies
+the script to `%HERMES_HOME%\scripts\`, writes
+`%HERMES_HOME%\cron\model_review.json`, and creates a no-agent cron job at
+7:25 AM by default:
+
+```powershell
+.\Set-ModelReviewTask.ps1 -Deliver 'discord:CHAT_ID'
+```
+
+Use `-ReportOnly` or `-Scope primary|fallback|pinned` to change behavior; the
+job is safe to re-run (it updates rather than duplicating). Details:
+[`docs/model-review.md`](docs/model-review.md).
+
 ### Registering manually
 
 ```powershell
@@ -548,12 +569,14 @@ model chain. Its prompt lives at `cron/nightly-monitor-prompt.txt`.
 .\Set-NightlyTask.ps1 -HermesHome 'C:\path\to\hermes'
 .\Set-HermesCronMonitor.ps1                # 7:20 AM, local delivery
 .\Set-HermesCronMonitor.ps1 -Deliver 'discord:1234567890'
+.\Set-ModelReviewTask.ps1                  # 7:25 AM, local delivery
+.\Set-ModelReviewTask.ps1 -Deliver 'discord:1234567890'
 ```
 
-> **Interactive principal.** Both tasks are registered to run only when the
+> **Interactive principal.** Both Windows tasks are registered to run only when the
 > owning user is logged on. On a machine that is normally logged off at night,
 > re-register with `-LogonType S4U` and a stored credential, or the 3 AM run
-> simply never fires. `Get-ScheduledTask` is authoritative — the Task Scheduler
+> simply never fires. `Get-ScheduledTask` is authoritative -- the Task Scheduler
 > GUI can show stale entries.
 
 ---
@@ -563,6 +586,7 @@ model chain. Its prompt lives at `cron/nightly-monitor-prompt.txt`.
 ```
 hermes-setup.ps1              installer + selector/scheduler entry point
 select-models.py              CLI facade over selector/
+review_models.py              generic model-chain review/selection (no model literals)
 selector/                     the selector implementation
   paths.py                    runtime path state, constants, cache I/O
   lists.py                    banned / boosted lists
@@ -583,9 +607,10 @@ Set-EnvKeys.ps1               secure provider-key prompts → user env
 Set-NightlyTask.ps1           registers the nightly task
 NightlyRestartTask.ps1        the four-step nightly job
 Set-HermesCronMonitor.ps1     registers the morning Hermes cron monitor
-cron/                         the monitor's prompt
+Set-ModelReviewTask.ps1       registers/updates the model-review cron job
+cron/                         monitor prompt; model-review options/status at runtime
 tools/                        gen_manifest.py, check_repo_health.py
-tests/                        91 pure tests, no network
+tests/                        109 pure tests, no network
 docs/                         design and operations notes
 MANIFEST.json / VERSION       the file set the installer syncs
 ```
@@ -595,6 +620,7 @@ Further reading:
 - [`docs/installer-safety.md`](docs/installer-safety.md) — blast radius per step
 - [`docs/select-models.md`](docs/select-models.md) — selector internals and flags
 - [`docs/nightly-restart.md`](docs/nightly-restart.md) — extra-tasks schema
+- [`docs/model-review.md`](docs/model-review.md) — model review/selection job
 - [`docs/ollama-selector.md`](docs/ollama-selector.md) — local Ollama
 - [`docs/capability-tags.md`](docs/capability-tags.md) — capability-aware selection
 
@@ -603,7 +629,7 @@ Further reading:
 ## Development
 
 ```bash
-python -m pytest -q                       # 91 tests, no network
+python -m pytest -q                       # 109 tests, no network
 python tools/check_repo_health.py         # pre-push gate
 python tools/gen_manifest.py              # regenerate MANIFEST.json + VERSION
 ```
