@@ -3,6 +3,8 @@ import io
 import json
 import urllib.error
 
+import yaml
+
 import review_models as rm
 
 
@@ -293,3 +295,275 @@ def test_main_selects_fallback_and_restores_pin(tmp_path, monkeypatch):
     status = json.loads(status_path.read_text(encoding="utf-8"))
     assert status["jobs"]["j1"]["effective_model"] == "pin"
     assert status["jobs"]["j1"]["health"] == "ok"
+
+
+def test_classify_probe_retired_vs_transient():
+    assert rm.classify_probe(410, "{}") == "retired"
+    assert rm.classify_probe(404, '{"error":"This model is no longer available."}') == "retired"
+    assert rm.classify_probe(404, "free period has ended; switch to x") == "retired"
+    assert rm.classify_probe(404, '{"error":"model not found"}') == "suspect"
+    assert rm.classify_probe(401, '{"error":"bad key"}') == "auth"
+    assert rm.classify_probe(429, "") == "transient"
+    assert rm.classify_probe(503, "") == "transient"
+    assert rm.classify_probe(400, "") == "suspect"
+
+
+def test_probe_ref_detail_classifies_retired_404(monkeypatch):
+    def fake_urlopen(request, timeout=None):
+        raise urllib.error.HTTPError(
+            request.full_url,
+            404,
+            "Not Found",
+            {},
+            io.BytesIO(b'{"message":"This model is no longer available."}'),
+        )
+
+    monkeypatch.setattr(rm.urllib.request, "urlopen", fake_urlopen)
+    detail = rm.probe_ref_detail(
+        rm.make_ref("p", "m"),
+        5,
+        lambda **kwargs: {
+            "base_url": "http://example.test/v1",
+            "api_key": "k",
+            "api_mode": "openai",
+        },
+    )
+    assert detail["ok"] is False
+    assert detail["status"] == 404
+    assert detail["category"] == "retired"
+    assert "no longer available" in detail["reason"]
+
+
+def test_plan_prune_removes_only_retired_and_never_primary():
+    config = {
+        "model": {"default": "good-primary", "provider": "p"},
+        "fallback_providers": [
+            {"provider": "p", "model": "dead-404"},
+            {"provider": "p", "model": "gone-410"},
+            {"provider": "p", "model": "flaky-503"},
+            {"provider": "p", "model": "no-key"},
+            {"provider": "p", "model": "good-primary"},
+            {"provider": "p", "model": "good"},
+        ],
+    }
+    details = {
+        ("p", "dead-404"): {"ok": False, "category": "retired", "reason": "HTTP 404"},
+        ("p", "gone-410"): {"ok": False, "category": "retired", "reason": "HTTP 410"},
+        ("p", "flaky-503"): {"ok": False, "category": "transient", "reason": "HTTP 503"},
+        ("p", "no-key"): {"ok": False, "category": "unresolved", "reason": "no base_url/api_key"},
+        ("p", "good-primary"): {"ok": True, "category": "ok", "reason": "ok"},
+        ("p", "good"): {"ok": True, "category": "ok", "reason": "ok"},
+    }
+    remove, keep = rm.plan_prune(config, rm.make_ref("p", "good-primary"), details)
+    assert [entry["model"] for entry, _ in remove] == ["dead-404", "gone-410"]
+    assert [entry["model"] for entry, _, _ in keep] == [
+        "flaky-503",
+        "no-key",
+        "good-primary",
+        "good",
+    ]
+    assert all(entry["model"] != "good-primary" for entry, _ in remove)
+
+
+def test_build_and_verify_pruned_config():
+    config = {
+        "model": {"default": "p1", "provider": "p"},
+        "fallback_providers": [
+            {"provider": "p", "model": "dead"},
+            {"provider": "p", "model": "good"},
+        ],
+        "agent": {"x": 1},
+    }
+    keep = [{"provider": "p", "model": "good"}]
+    new = rm.build_pruned_config(config, keep)
+    assert new["fallback_providers"] == keep
+    assert new["agent"] == config["agent"]
+    assert rm.verify_pruned_config(config, new, keep) == (True, "ok")
+
+    bad = dict(new)
+    bad["agent"] = {"x": 2}
+    assert rm.verify_pruned_config(config, bad, keep)[0] is False
+
+    left = dict(new)
+    left["fallback_providers"] = new["fallback_providers"] + [{"provider": "p", "model": "dead"}]
+    assert rm.verify_pruned_config(config, left, keep)[0] is False
+
+
+def test_apply_prune_writes_backup_and_verifies(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    old = {
+        "model": {"default": "p1", "provider": "p"},
+        "fallback_providers": [
+            {"provider": "p", "model": "dead"},
+            {"provider": "p", "model": "good"},
+        ],
+        "agent": {"x": 1},
+    }
+    config_path.write_text(yaml.safe_dump(old), encoding="utf-8")
+    loaded = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    keep = [{"provider": "p", "model": "good"}]
+
+    def writer(path, new_state):
+        path.write_text(yaml.safe_dump(new_state), encoding="utf-8")
+
+    ok, message, backup = rm.apply_prune(config_path, loaded, keep, writer=writer)
+    assert ok is True and message == "ok"
+    assert backup is not None and backup.exists()
+    written = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert written["fallback_providers"] == keep
+    assert written["model"] == old["model"]
+    assert written["agent"] == old["agent"]
+
+
+def test_apply_prune_restores_backup_on_verification_failure(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    old = {
+        "model": {"default": "p1", "provider": "p"},
+        "fallback_providers": [
+            {"provider": "p", "model": "dead"},
+            {"provider": "p", "model": "good"},
+        ],
+        "agent": {"x": 1},
+    }
+    config_path.write_text(yaml.safe_dump(old), encoding="utf-8")
+    loaded = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    keep = [{"provider": "p", "model": "good"}]
+
+    def writer(path, new_state):
+        broken = dict(new_state)
+        broken["agent"] = {"x": 2}
+        path.write_text(yaml.safe_dump(broken), encoding="utf-8")
+
+    ok, message, backup = rm.apply_prune(config_path, loaded, keep, writer=writer)
+    assert ok is False
+    assert "restored backup" in message
+    assert backup is not None and backup.exists()
+    assert yaml.safe_load(config_path.read_text(encoding="utf-8")) == loaded
+
+
+def _prune_fixture(tmp_path):
+    home = tmp_path / "hermes"
+    (home / "cron").mkdir(parents=True)
+    config_text = (
+        "model:\n"
+        "  default: primary\n"
+        "  provider: p\n"
+        "fallback_providers:\n"
+        "  - provider: p\n"
+        "    model: dead\n"
+        "  - provider: p\n"
+        "    model: good\n"
+    )
+    (home / "config.yaml").write_text(config_text, encoding="utf-8")
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": []}), encoding="utf-8")
+    return home, config_text
+
+
+def test_main_prune_dry_run_does_not_write_config(monkeypatch, tmp_path):
+    home, config_before = _prune_fixture(tmp_path)
+    status_path = home / "cron" / "model_review_status.json"
+
+    monkeypatch.setattr(
+        rm,
+        "load_runtime_resolver",
+        lambda home: lambda **kwargs: {
+            "base_url": "http://example.test/v1",
+            "api_key": "k",
+            "api_mode": "openai",
+        },
+    )
+    monkeypatch.setattr(rm, "load_update_job", lambda home: lambda job_id, changes: None)
+
+    def fake_detail(ref, timeout, resolver):
+        if ref["model"] == "dead":
+            return {
+                "ok": False,
+                "reason": "HTTP 404: no longer available",
+                "status": 404,
+                "body": "no longer available",
+                "error": None,
+                "category": "retired",
+            }
+        return {
+            "ok": True,
+            "reason": "ok",
+            "status": None,
+            "body": "",
+            "error": None,
+            "category": "ok",
+        }
+
+    monkeypatch.setattr(rm, "probe_ref_detail", fake_detail)
+
+    rc = rm.main(
+        [
+            "--hermes-home",
+            str(home),
+            "--delay",
+            "0",
+            "--status",
+            str(status_path),
+            "--prune",
+            "--report-only",
+        ]
+    )
+    assert rc == 0
+    assert (home / "config.yaml").read_text(encoding="utf-8") == config_before
+    assert not list(home.glob("config.yaml.pre-prune-*.bak"))
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    assert status["prune"]["enabled"] is True
+    assert status["prune"]["dry_run"] is True
+    assert [item["model"] for item in status["prune"]["removed"]] == ["dead"]
+    assert status["prune"]["verified"] is False
+
+
+def test_main_prune_writes_config(monkeypatch, tmp_path):
+    home, _ = _prune_fixture(tmp_path)
+    status_path = home / "cron" / "model_review_status.json"
+    calls = {}
+
+    def fake_apply(path, old_config, keep_entries, protected=frozenset()):
+        calls["keep"] = keep_entries
+        new_state = dict(old_config)
+        new_state["fallback_providers"] = keep_entries
+        path.write_text(yaml.safe_dump(new_state), encoding="utf-8")
+        return True, "ok", path.with_name(path.name + ".bak")
+
+    monkeypatch.setattr(rm, "apply_prune", fake_apply)
+    monkeypatch.setattr(
+        rm,
+        "load_runtime_resolver",
+        lambda home: lambda **kwargs: {
+            "base_url": "http://example.test/v1",
+            "api_key": "k",
+            "api_mode": "openai",
+        },
+    )
+    monkeypatch.setattr(rm, "load_update_job", lambda home: lambda job_id, changes: None)
+
+    def fake_detail(ref, timeout, resolver):
+        if ref["model"] == "dead":
+            return {
+                "ok": False,
+                "reason": "HTTP 404: no longer available",
+                "status": 404,
+                "body": "no longer available",
+                "error": None,
+                "category": "retired",
+            }
+        return {
+            "ok": True,
+            "reason": "ok",
+            "status": None,
+            "body": "",
+            "error": None,
+            "category": "ok",
+        }
+
+    monkeypatch.setattr(rm, "probe_ref_detail", fake_detail)
+
+    rc = rm.main(["--hermes-home", str(home), "--delay", "0", "--status", str(status_path), "--prune"])
+    assert rc == 0
+    assert calls["keep"] == [{"provider": "p", "model": "good"}]
+    written = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    assert [entry["model"] for entry in written["fallback_providers"]] == ["good"]

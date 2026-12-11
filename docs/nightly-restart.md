@@ -16,7 +16,7 @@ each morning and reports the outcome.
 | 2 | `select-models.py --hermes-home <home> --full` | probes free models, applies the promotion gate, rewrites `model.default` + `fallback_providers`. Add `--dry-run` with `-DryRun` |
 | 3 | `hermes gateway restart` | runs **after** step 2 so the new default takes effect. Skipped under `-DryRun` |
 | 4 | Extra tasks | from `extra-tasks.ps1` and/or `-ExtraTasks` (this document) |
-| 5 | `review_models.py` | probes the primary/all fallbacks/pinned jobs, selects/restores pins, writes `cron/model_review_status.json`; never writes `config.yaml` |
+| 5 | `review_models.py` | probes the primary/all fallbacks/pinned jobs, selects/restores pins, prunes definitively dead fallbacks with `--prune`, writes `cron/model_review_status.json` + a backup; never changes `model.default` |
 
 Step 2 before step 3 is deliberate: restarting the gateway first would leave the
 old model in use until the following night. Step 5 runs after step 3 so the
@@ -131,9 +131,10 @@ recur.
 
 Step 5 runs `review_models.py` after the extras, using the same venv/home. It
 reviews the primary/all fallbacks/pinned jobs, selects the first available for
-pinned jobs, restores the pin when it recovers, and writes
-`cron/model_review_status.json`. It never writes `config.yaml`; the nightly
-`select-models.py` remains the sole owner of the global default/fallback chain.
+pinned jobs, restores the pin when it recovers, prunes definitively dead
+fallbacks with `--prune`, and writes `cron/model_review_status.json` plus a
+backup. It never changes `model.default`; the nightly `select-models.py` remains
+the sole owner of the global default/fallback chain (promotions and rebuilds).
 It defaults to selecting; `--report-only` is read-only. The report is in the
 Event Log/task output; the 7:20 monitor reads it. The old separate cron job was
 removed; `Set-ModelReviewTask.ps1` remains optional for a standalone cron or

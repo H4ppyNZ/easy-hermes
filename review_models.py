@@ -20,8 +20,17 @@ Status: <HERMES_HOME>/cron/model_review_status.json
 Options: <HERMES_HOME>/cron/model_review.json (scope, report_only, timeout,
 delay); CLI flags override the options file.
 
+With --prune, a select run also removes fallback_providers entries that are
+definitively retired (HTTP 410, or a 404 body saying the model is no longer
+available, end-of-life, or its free period ended). Transient failures (5xx,
+429, timeouts, connection errors), auth failures, and entries that cannot be
+resolved are kept. Pinned last-resort entries (from ``last_resort.json``) are
+never pruned and are moved to the end of the chain. model.default is never
+pruned. Writes are atomic, verified against the pre-write state, and backed up
+with a timestamped *.yaml.pre-prune-<stamp>.bak file.
+
 Exit codes: 0 = review completed (even if some models are unavailable), 1 =
-could not read config/jobs or the Hermes cron API.
+could not read config/jobs, the Hermes cron API, or a prune write/verification failed.
 """
 
 from __future__ import annotations
@@ -32,6 +41,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import time
 import urllib.error
@@ -84,6 +94,34 @@ def load_config(hermes_home: Path) -> dict:
         return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except Exception:
         return {}
+
+
+def load_last_resort(hermes_home: Path) -> list[dict]:
+    """Pinned last-resort entries from <home>/last_resort.json (read-only).
+
+    Same shape as the selector's file: a JSON list of
+    {"provider": ..., "model": ...} objects, optionally wrapped in
+    {"entries": [...]}. Invalid entries are skipped.
+    """
+    path = Path(hermes_home) / "last_resort.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    if isinstance(data, dict):
+        data = data.get("entries", [])
+    if not isinstance(data, list):
+        return []
+    out = []
+    for e in data:
+        if not isinstance(e, dict):
+            continue
+        provider = str(e.get("provider") or "").strip()
+        model = str(e.get("model") or "").strip()
+        if not provider or not model:
+            continue
+        out.append(make_ref(provider, model, e.get("provider_display") or "", e.get("base_url")))
+    return out
 
 
 def load_jobs(hermes_home: Path) -> list[dict]:
@@ -362,6 +400,258 @@ def probe_ref(
     except Exception as exc:
         return False, compact(redact(str(exc))) or type(exc).__name__
 
+RETIRED_BODY_RE = re.compile(
+    r"(no longer available|end of life|free period has ended|"
+    r"has been (?:retired|deprecated|discontinued)|"
+    r"model .{0,40}(?:retired|deprecated|discontinued))",
+    re.I,
+)
+
+
+def _probe_request(ref, timeout, resolve_runtime_provider):
+    """Probe one ref and return (ok, status, body, error, category, reason).
+
+    ``status`` is the HTTP status for HTTP errors (None otherwise); ``body`` is
+    the raw error body; ``error`` is the non-HTTP error text. ``category`` is
+    one of ok, retired, transient, auth, unresolved, malformed, suspect.
+    """
+    provider = ref.get("provider")
+    model = ref.get("model")
+    if not provider or not model:
+        return False, None, "", "missing provider/model", "malformed", "missing provider/model"
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            runtime = resolve_runtime_provider(requested=provider, target_model=model)
+    except Exception as exc:
+        reason = f"resolve: {compact(redact(str(exc)))}"
+        return False, None, "", reason, "unresolved", reason
+    api_mode = str(runtime.get("api_mode") or "").lower()
+    if api_mode not in ("", "openai", "openai_compat", "chat_completions"):
+        reason = f"unsupported api_mode {api_mode!r}"
+        return False, None, "", reason, "unresolved", reason
+    base_url = runtime.get("base_url")
+    api_key = runtime.get("api_key")
+    if not base_url or not api_key:
+        reason = "no base_url/api_key for runtime"
+        return False, None, "", reason, "unresolved", reason
+    url = str(base_url).rstrip("/") + "/chat/completions"
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": "ping"}],
+        "max_tokens": 1,
+        "temperature": 0,
+    }
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            response.read()
+        return True, None, "", None, "ok", "ok"
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")[:500]
+        reason = f"HTTP {exc.code}: {compact(redact(body))}"
+        return False, exc.code, body, None, classify_probe(exc.code, body), reason
+    except Exception as exc:
+        error = compact(redact(str(exc))) or type(exc).__name__
+        return False, None, "", error, "transient", error
+
+
+def probe_ref(ref, timeout, resolve_runtime_provider):
+    ok, _status, _body, _error, _category, reason = _probe_request(
+        ref, timeout, resolve_runtime_provider
+    )
+    return ok, reason
+
+
+def probe_ref_detail(ref, timeout, resolve_runtime_provider):
+    ok, status, body, error, category, reason = _probe_request(
+        ref, timeout, resolve_runtime_provider
+    )
+    return {
+        "ok": ok,
+        "reason": reason,
+        "status": status,
+        "body": compact(redact(body)) if body else "",
+        "error": error,
+        "category": category,
+    }
+
+
+def classify_probe(status, body):
+    """Classify an HTTP failure; only explicit retirement is prunable."""
+    if status == 410:
+        return "retired"
+    if status == 404 and RETIRED_BODY_RE.search(body or ""):
+        return "retired"
+    if status in (401, 403):
+        return "auth"
+    if status == 429:
+        return "transient"
+    if status is not None:
+        return "transient" if 500 <= status < 600 else "suspect"
+    return "transient"
+
+
+def _raw_fallback_entries(config):
+    if not isinstance(config, dict):
+        return []
+    raw = config.get("fallback_providers")
+    return raw if isinstance(raw, list) else []
+
+
+def _entry_ref(entry):
+    if isinstance(entry, str):
+        if ":" not in entry:
+            return None
+        provider, model = entry.split(":", 1)
+        return make_ref(provider, model)
+    if not isinstance(entry, dict):
+        return None
+    provider = entry.get("provider")
+    model = entry.get("model")
+    if not provider or not model:
+        return None
+    return make_ref(provider, model, entry.get("provider_display") or "", entry.get("base_url"))
+
+
+def _entry_provider(entry):
+    ref = _entry_ref(entry)
+    if ref is not None:
+        return ref.get("provider") or ""
+    if isinstance(entry, dict):
+        return entry.get("provider") or ""
+    return ""
+
+
+def _entry_model(entry):
+    ref = _entry_ref(entry)
+    if ref is not None:
+        return ref.get("model") or ""
+    if isinstance(entry, dict):
+        return entry.get("model") or ""
+    if isinstance(entry, str):
+        return entry
+    return ""
+
+
+def _is_protected(entry, protected) -> bool:
+    ref = _entry_ref(entry)
+    return ref is not None and ref_key(ref) in protected
+
+
+def plan_prune(config, primary, details, protected=frozenset()):
+    """Split raw fallback entries into (remove, keep).
+
+    ``details`` is keyed by (provider, model) from probe_ref_detail. Only
+    category "retired" is removable; the primary and any protected
+    last-resort entry are never removed.
+    """
+    remove, keep = [], []
+    for entry in _raw_fallback_entries(config):
+        ref = _entry_ref(entry)
+        if ref is None:
+            keep.append((entry, "malformed", "missing provider/model"))
+            continue
+        if primary is not None and ref_key(ref) == ref_key(primary):
+            keep.append((entry, "primary", "also the configured default; never pruned"))
+            continue
+        if protected and ref_key(ref) in protected:
+            keep.append((entry, "last-resort", "pinned last-resort; never pruned"))
+            continue
+        detail = details.get(ref_key(ref))
+        if detail is None:
+            keep.append((entry, "unprobed", "not probed"))
+        elif detail.get("category") == "retired":
+            remove.append((entry, detail))
+        else:
+            keep.append((entry, detail.get("category", "unknown"), detail.get("reason", "")))
+    return remove, keep
+
+
+def build_pruned_config(config, keep_entries):
+    new_state = dict(config)
+    new_state["fallback_providers"] = keep_entries
+    return new_state
+
+
+def verify_pruned_config(old_config, new_config, keep_entries):
+    if not isinstance(old_config, dict) or not isinstance(new_config, dict):
+        return False, "config is not a mapping"
+    if set(new_config) != set(old_config):
+        return False, "top-level keys changed"
+    for key, value in old_config.items():
+        if key == "fallback_providers":
+            continue
+        if new_config.get(key) != value:
+            return False, f"{key} changed"
+    new_fallbacks = new_config.get("fallback_providers")
+    if not isinstance(new_fallbacks, list):
+        return False, "fallback_providers is not a list"
+    if new_fallbacks != keep_entries:
+        return False, "fallback_providers do not match the intended kept entries"
+    return True, "ok"
+
+
+def _default_yaml_writer(path, new_state):
+    # main() puts the Hermes install on sys.path before this is called.
+    from utils.files import atomic_roundtrip_yaml_save
+
+    atomic_roundtrip_yaml_save(str(path), new_state)
+
+
+def apply_prune(config_path, old_config, keep_entries, writer=None, protected=frozenset()):
+    """Back up, write the pruned chain, and verify it; restore the backup on failure.
+
+    Protected last-resort entries are moved to the end of the chain so the
+    pinned entry stays last even if it was configured elsewhere.
+    """
+    import yaml
+
+    if not isinstance(old_config, dict) or not old_config:
+        return False, "config missing or empty; refusing to write", None
+
+    keep_entries = list(keep_entries)
+    if protected:
+        pinned = [e for e in keep_entries if _is_protected(e, protected)]
+        if pinned:
+            keep_entries = [e for e in keep_entries if not _is_protected(e, protected)] + pinned
+
+    config_path = Path(config_path)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup = config_path.with_name(f"{config_path.name}.pre-prune-{stamp}.bak")
+    suffix = 1
+    while backup.exists():
+        backup = config_path.with_name(f"{config_path.name}.pre-prune-{stamp}-{suffix}.bak")
+        suffix += 1
+    shutil.copy2(config_path, backup)
+
+    new_state = build_pruned_config(old_config, keep_entries)
+    try:
+        (writer or _default_yaml_writer)(config_path, new_state)
+    except Exception as exc:
+        shutil.copy2(backup, config_path)
+        return False, f"write failed: {exc}; restored backup", backup
+
+    try:
+        with config_path.open(encoding="utf-8") as f:
+            written = yaml.safe_load(f) or {}
+    except Exception as exc:
+        shutil.copy2(backup, config_path)
+        return False, f"re-read failed: {exc}; restored backup", backup
+
+    ok, message = verify_pruned_config(old_config, written, keep_entries)
+    if not ok:
+        shutil.copy2(backup, config_path)
+        return False, f"verification failed ({message}); restored backup", backup
+    return True, "ok", backup
+
 
 def load_options(hermes_home: Path) -> dict:
     data = read_json(Path(hermes_home) / "cron" / "model_review.json", {})
@@ -391,6 +681,13 @@ def parse_args(argv=None):
     )
     parser.add_argument("--timeout", type=float, default=None, help="per-probe timeout in seconds")
     parser.add_argument("--delay", type=float, default=None, help="delay between probes in seconds")
+    parser.add_argument(
+        "--prune",
+        action="store_true",
+        help="with --select, remove fallback_providers entries that are definitively retired "
+        "(410 Gone, or 404 bodies saying no longer available / end of life / free period ended); "
+        "never removes model.default, transient failures, or unprobed entries. Writes a backup and verifies.",
+    )
     parser.add_argument("--json", action="store_true", help="emit JSON instead of a human report")
     return parser.parse_args(argv)
 
@@ -418,6 +715,11 @@ def main(argv=None) -> int:
     status_path = Path(args.status).expanduser() if args.status else Path(options.get("status_path") or (home / "cron" / "model_review_status.json"))
 
     config = load_config(home)
+    config_path = home / "config.yaml"
+    last_resort = load_last_resort(home)
+    protected = {ref_key(r) for r in last_resort}
+    prune_wanted = bool(args.prune)
+    details: dict[tuple[str, str], dict] = {}
     global_chain, primary, fallbacks = parse_config_chain(config)
     jobs = load_jobs(home)
     status = load_status(status_path)
@@ -435,7 +737,12 @@ def main(argv=None) -> int:
     def ensure(ref: dict) -> tuple[bool, str]:
         k = ref_key(ref)
         if k not in cache:
-            cache[k] = probe_ref(ref, timeout, resolve_runtime_provider)
+            if prune_wanted:
+                detail = probe_ref_detail(ref, timeout, resolve_runtime_provider)
+                details[k] = detail
+                cache[k] = (detail["ok"], detail["reason"])
+            else:
+                cache[k] = probe_ref(ref, timeout, resolve_runtime_provider)
             if delay > 0:
                 time.sleep(delay)
         return cache[k]
@@ -464,6 +771,14 @@ def main(argv=None) -> int:
     else:
         for ref in global_chain:
             ensure(ref)
+
+    if prune_wanted:
+        # Probe every configured fallback, including duplicates and entries
+        # outside the deduped chain, so the prune plan sees each configured id.
+        for entry in _raw_fallback_entries(config):
+            ref = _entry_ref(entry)
+            if ref is not None:
+                ensure(ref)
 
     job_reports: list[dict] = []
     managed_jobs = 0
@@ -571,9 +886,44 @@ def main(argv=None) -> int:
             }
         )
 
+    prune_result = {
+        "enabled": prune_wanted,
+        "dry_run": bool(prune_wanted and args.report_only),
+        "removed": [],
+        "kept": [],
+        "backup": None,
+        "verified": False,
+        "error": None,
+    }
+    if prune_wanted:
+        remove, keep = plan_prune(config, primary, details, protected)
+        prune_result["removed"] = [
+            {"provider": _entry_provider(entry), "model": _entry_model(entry),
+             "reason": detail.get("reason", ""), "category": "retired"}
+            for entry, detail in remove
+        ]
+        prune_result["kept"] = [
+            {"provider": _entry_provider(entry), "model": _entry_model(entry),
+             "category": category, "reason": reason}
+            for entry, category, reason in keep
+        ]
+        if remove and not args.report_only:
+            if not isinstance(config, dict) or not config:
+                prune_result["error"] = "config missing or empty; refusing to write"
+            else:
+                ok, message, backup = apply_prune(
+                    config_path, config, [entry for entry, _category, _reason in keep],
+                    protected=protected,
+                )
+                prune_result["backup"] = str(backup) if backup else None
+                prune_result["verified"] = ok
+                if not ok:
+                    prune_result["error"] = message
+
     # Drop status entries for jobs that no longer exist.
     alive = {job.get("id") for job in jobs if job.get("id")}
     status["jobs"] = {jid: entry for jid, entry in status["jobs"].items() if jid in alive}
+    status["prune"] = prune_result
     status.update(
         {
             "version": STATUS_VERSION,
@@ -582,6 +932,10 @@ def main(argv=None) -> int:
             "global": {
                 "primary": primary,
                 "fallbacks": fallbacks,
+                "last_resort": [
+                    {"provider": r["provider"], "model": r["model"], "display": r.get("display") or ""}
+                    for r in last_resort
+                ],
                 "results": [
                     {"provider": ref["provider"], "model": ref["model"], "display": ref.get("display") or "", "ok": cache.get(ref_key(ref), (False, "not probed"))[0], "reason": cache.get(ref_key(ref), (False, "not probed"))[1]}
                     for ref in global_chain
@@ -624,6 +978,10 @@ def main(argv=None) -> int:
                     "global": {
                         "primary": primary,
                         "fallbacks": fallbacks,
+                        "last_resort": [
+                            {"provider": r["provider"], "model": r["model"], "display": r.get("display") or ""}
+                            for r in last_resort
+                        ],
                         "results": [
                             {"provider": ref["provider"], "model": ref["model"], "display": ref.get("display") or "", "ok": cache.get(ref_key(ref), (False, "not probed"))[0], "reason": cache.get(ref_key(ref), (False, "not probed"))[1]}
                             for ref in global_chain
@@ -631,13 +989,14 @@ def main(argv=None) -> int:
                     },
                     "pinned": pinned_refs,
                     "jobs": job_reports,
+                    "prune": prune_result,
                     "summary": summary,
                 },
                 indent=2,
                 sort_keys=True,
             )
         )
-        return 0
+        return 1 if prune_result.get("error") else 0
 
     lines: list[str] = [
         f"Model review {now_iso()} - mode={'report-only' if report_only else 'select'} scope={scope}",
@@ -656,7 +1015,8 @@ def main(argv=None) -> int:
         lines.append("  (none configured)")
     for index, ref in enumerate(refs, 1):
         ok, reason = cache.get(ref_key(ref), (False, "not probed"))
-        lines.append(f"  {index:2}. {ref_label(ref)} - {'OK' if ok else 'FAIL'} ({reason})")
+        marker = "  [pinned last-resort]" if protected and ref_key(ref) in protected else ""
+        lines.append(f"  {index:2}. {ref_label(ref)} - {'OK' if ok else 'FAIL'} ({reason}){marker}")
     lines.append("")
     lines.append("Jobs:")
     if not job_reports:
@@ -680,6 +1040,34 @@ def main(argv=None) -> int:
             f"effective {effective_text}; desired {desired_text}{suffix}{error_text}"
         )
     lines.append("")
+    if prune_wanted:
+        lines.append("")
+        if prune_result["dry_run"]:
+            lines.append("Prune plan (no write):")
+        else:
+            lines.append("Prune:")
+        if prune_result["error"]:
+            lines.append(f"  ERROR: {prune_result['error']}")
+        for item in prune_result["removed"]:
+            lines.append(
+                f"  - remove {item['provider']}/{item['model']} — {item['reason']} (retired)"
+            )
+        kept_non_ok = [k for k in prune_result["kept"] if k["category"] != "ok"]
+        for item in kept_non_ok:
+            label = f"{item['provider']}/{item['model']}" if item["provider"] else item["model"]
+            lines.append(f"  - keep {label} — {item['reason']} ({item['category']})")
+        if not prune_result["removed"] and not kept_non_ok:
+            lines.append("  (all entries healthy)")
+        bits = [
+            f"{len(prune_result['removed'])} removed",
+            f"{len(prune_result['kept'])} kept",
+        ]
+        if prune_result["backup"]:
+            bits.append(f"backup {Path(prune_result['backup']).name}")
+        if prune_result["verified"]:
+            bits.append("verified")
+        lines.append("  Summary: " + ", ".join(bits))
+
     if report_only:
         lines.append(
             f"Summary: {checked} checked, {unavailable} unavailable, "
@@ -692,7 +1080,7 @@ def main(argv=None) -> int:
             f"{managed_jobs} managed, {unpinned_jobs} unpinned, {changed_jobs} changed"
         )
     print("\n".join(lines))
-    return 0
+    return 1 if prune_result.get("error") else 0
 
 
 if __name__ == "__main__":

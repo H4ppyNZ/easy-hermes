@@ -91,16 +91,21 @@ pin once written.
 ## Credentials and rate limits
 
 Each probe is one tiny chat completion. The nightly step 5 runs once daily (and
-the optional standalone cron defaults to once daily), so a 27-entry chain costs
-27 tiny probes per day plus any pins, sequential with a small delay. A 404/400/401/403/429/5xx is recorded as unavailable with the
+the optional standalone cron defaults to once daily), so each chain entry costs
+one tiny probe per day plus any pins, sequential with a small delay. A 404/400/401/403/429/5xx is recorded as unavailable with the
 provider reason and retried on the next run; a 429 is not treated as a permanent
 rejection. The script suppresses repeated credential warnings from the Hermes
-resolver and compacts error bodies to one line.
+resolver and compacts error bodies to one line. With --prune, a separate pass
+classifies each failure and removes only explicit retirement signals (410, or a
+404 body saying no longer available / end of life / free period ended);
+transient 5xx/429/timeouts, auth failures, and unprobed entries are kept.
 
-The review (nightly step 5 or standalone job) never writes `config.yaml` and
-never changes the global default or fallback chain. The nightly
-`select-models.py` remains the single owner of those settings; the review only
-adjusts individual cron jobs' effective models and reports the chain.
+The review (nightly step 5 or standalone job) prunes only fallback_providers
+entries with a definitive retirement signal, never changes the global default,
+and never removes an entry it did not probe as retired. The nightly
+`select-models.py` remains the single owner of default promotions and chain
+rebuilds; the review also adjusts individual cron jobs' effective models and
+reports the chain.
 
 ## Tests
 
@@ -110,7 +115,8 @@ python -m pytest tests/test_review_models.py -q
 
 No network: the tests use synthetic models and monkeypatched probes. They cover
 chain order/dedup, pin-first selection, fallback selection, jump-back, status
-round-trips, secret redaction, and the HTTP probe path.
+round-trips, secret redaction, the HTTP probe path, and prune classification,
+planning, backup/verification, and restore-on-failure.
 
 ## Migration from an ad-hoc watchdog
 

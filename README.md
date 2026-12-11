@@ -453,6 +453,10 @@ python select-models.py --dry-run
 | `--show-ranking` | print the current ranking matrix |
 | `--show-history` | print the promotion history table |
 | `--show-response-times` | print recorded probe latency (ms) |
+| `--set-last-resort PROVIDER:MODEL` | add/replace a pinned last-resort fallback (repeatable; split on the first colon, so model tags may contain `:`) |
+| `--clear-last-resort` | remove all pinned last-resort entries |
+| `--show-last-resort` | print pinned last-resort entries |
+| `--apply-last-resort` | move pinned entries to the end of the chain; no probing, no default change |
 | `--list-only` | list candidates unverified; probe nothing |
 | `--poll-cooldown SEC` | seconds between probes within a provider (default 1, 2 under `--full`) |
 | `--openrouter-top N` | cap OpenRouter probes (default 3, `0` = no cap) |
@@ -510,7 +514,7 @@ standalone cron can deliver it to Discord.
 2. `select-models.py --hermes-home <home> --full`
 3. `hermes gateway restart`
 4. your extra tasks
-5. `review_models.py` (primary/all fallbacks/pinned jobs; selects/restores pins; writes status; never writes `config.yaml`)
+5. `review_models.py` (primary/all fallbacks/pinned jobs; selects/restores pins; prunes definitively dead fallbacks with `--prune`; writes status + a backup; never changes `model.default`)
 
 **Step 3 runs after step 2 on purpose.** The gateway must restart *after*
 `config.yaml` is rewritten, or the new default does not take effect until the
@@ -617,7 +621,7 @@ Set-HermesCronMonitor.ps1     registers the morning Hermes cron monitor
 Set-ModelReviewTask.ps1       optional standalone model-review cron registrar
 cron/                         monitor prompt; model-review options/status at runtime
 tools/                        gen_manifest.py, check_repo_health.py
-tests/                        121 pure tests, no network
+tests/                        129 pure tests, no network
 docs/                         design and operations notes
 MANIFEST.json / VERSION       the file set the installer syncs
 ```
@@ -636,7 +640,7 @@ Further reading:
 ## Development
 
 ```bash
-python -m pytest -q                       # 121 tests, no network
+python -m pytest -q                       # 129 tests, no network
 python tools/check_repo_health.py         # pre-push gate
 python tools/gen_manifest.py              # regenerate MANIFEST.json + VERSION
 ```

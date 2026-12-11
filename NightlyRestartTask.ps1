@@ -15,7 +15,9 @@ Runs, in order:
   4. Any extra tasks from extra-tasks.ps1 (gitignored, next to this script)
      and the -ExtraTasks parameter
   5. review_models.py (review the primary/all fallbacks/pinned jobs, select or
-       restore pins, write cron/model_review_status.json; never writes config.yaml)
+       restore pins, optionally prune definitively dead fallbacks with --prune,
+       write cron/model_review_status.json + a pre-prune backup; never changes
+       model.default)
 
 Everything is logged to the Windows Event Log under source 'NightlyRestartTask'.
 
@@ -554,12 +556,16 @@ Invoke-ExtraTasks -Tasks $otherTasks
 # -- Step 5: Model review --
 # Runs after the gateway restart and extras so pinned-job updates have a live
 # gateway. The review selects by default; --report-only would be read-only.
-# It never writes config.yaml; the nightly select-models.py owns that.
+# With --prune it also removes fallback_providers entries that are definitively
+# retired (410, or 404 "no longer available"/"free period has ended"), keeping
+# transient failures and unprobed entries. model.default is never touched; the
+# nightly select-models.py owns default/chain promotions. The write is atomic,
+# verified, and backed up next to config.yaml.
 if ($DryRun) {
     Write-Log "Step 5/5: Model review SKIPPED (dry run)"
 } else {
     Write-Log "Step 5/5: Running model review..."
-    $r = Invoke-Native -Exe $pythonPath -Arguments @($reviewPy, '--hermes-home', $HermesHome, '--select')
+    $r = Invoke-Native -Exe $pythonPath -Arguments @($reviewPy, '--hermes-home', $HermesHome, '--select', '--prune')
     Write-Log "Model review output: $($r.Output)"
     if ($r.ExitCode -ne 0) {
         Write-LogError "review_models.py exited with code $($r.ExitCode)"
