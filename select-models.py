@@ -65,6 +65,7 @@ LAST_PASSING_PATH = _paths.LAST_PASSING_PATH
 BANNED_PATH = _paths.BANNED_PATH
 BOOSTED_PATH = _paths.BOOSTED_PATH
 PROMOTION_HISTORY_PATH = _paths.PROMOTION_HISTORY_PATH
+LAST_RESORT_PATH = _paths.LAST_RESORT_PATH
 LIST_ONLY = _paths.LIST_ONLY
 CACHE_TTL_DAYS = _paths.CACHE_TTL_DAYS
 REASONING_PRIORITY = _paths.REASONING_PRIORITY
@@ -81,7 +82,8 @@ HISTORY_PRUNE_DAYS = _paths.HISTORY_PRUNE_DAYS
 # ``select_models.CONFIG_PATH = tmp`` (tests) or ``select_models.LIST_ONLY = True``
 # must reach the implementation, which reads the constants from selector.paths.
 _MIRRORED = ("HERMES_HOME", "CONFIG_PATH", "CACHE_PATH", "LAST_PASSING_PATH",
-             "BANNED_PATH", "BOOSTED_PATH", "PROMOTION_HISTORY_PATH", "LIST_ONLY")
+             "BANNED_PATH", "BOOSTED_PATH", "PROMOTION_HISTORY_PATH", "LAST_RESORT_PATH",
+             "LIST_ONLY")
 
 
 class _FacadeModule(type(sys)):

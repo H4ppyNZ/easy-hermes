@@ -13,6 +13,8 @@ does NOT redirect the write and would clobber the real Hermes config.
 """
 import argparse
 import threading
+
+import pytest
 import yaml
 
 from selector import paths as sel_paths
@@ -22,6 +24,12 @@ from selector.history import _model_id, choose_default
 from selector.ranking import build_ranking_from_mr
 
 import providers
+
+
+@pytest.fixture(autouse=True)
+def _isolated_last_resort(tmp_path, monkeypatch):
+    """Keep the real last_resort.json out of temp configs."""
+    monkeypatch.setattr(sel_paths, "LAST_RESORT_PATH", tmp_path / "last_resort.json")
 
 
 def _model(mid, provider, release):

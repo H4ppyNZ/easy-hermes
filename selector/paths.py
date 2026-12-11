@@ -25,6 +25,7 @@ LAST_PASSING_PATH = REPO_DIR / "out" / "last_selection.json"
 BANNED_PATH = HERMES_HOME / "cache" / "banned_models.json"
 BOOSTED_PATH = HERMES_HOME / "cache" / "boosted_models.json"
 PROMOTION_HISTORY_PATH = HERMES_HOME / "cache" / "promotion_history.json"
+LAST_RESORT_PATH = HERMES_HOME / "last_resort.json"
 
 LIST_ONLY = False
 
@@ -58,13 +59,14 @@ HISTORY_PRUNE_DAYS = 30
 
 def rebind_hermes_home(new_home):
     """Rebind every home-derived path (used by --hermes-home)."""
-    global HERMES_HOME, CONFIG_PATH, CACHE_PATH, BANNED_PATH, BOOSTED_PATH, PROMOTION_HISTORY_PATH
+    global HERMES_HOME, CONFIG_PATH, CACHE_PATH, BANNED_PATH, BOOSTED_PATH, PROMOTION_HISTORY_PATH, LAST_RESORT_PATH
     HERMES_HOME = Path(new_home)
     CONFIG_PATH = HERMES_HOME / "config.yaml"
     CACHE_PATH = HERMES_HOME / "cache" / "free_model_probe_cache.json"
     BANNED_PATH = HERMES_HOME / "cache" / "banned_models.json"
     BOOSTED_PATH = HERMES_HOME / "cache" / "boosted_models.json"
     PROMOTION_HISTORY_PATH = HERMES_HOME / "cache" / "promotion_history.json"
+    LAST_RESORT_PATH = HERMES_HOME / "last_resort.json"
 
 
 def load_cache():

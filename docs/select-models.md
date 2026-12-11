@@ -48,6 +48,10 @@ python select-models.py --prefer-local --dry-run
 | `--full` | Probe every candidate |
 | `--reasoning` | Probe with reasoning_effort=high and report reasoning chars |
 | `--show-response-times` | Print recorded probe response times (ms) and exit |
+| `--set-last-resort PROVIDER:MODEL` | Add/replace a pinned last-resort entry (repeatable; split on the first colon) |
+| `--clear-last-resort` | Remove all pinned last-resort entries |
+| `--show-last-resort` | Print pinned last-resort entries and exit |
+| `--apply-last-resort` | Move pinned entries to the end of the chain; no probing, no default change |
 | `--providers` | Comma-separated provider slugs |
 | `--model` | Retest a specific model id on selected providers |
 | `--prefer-local` | Include local Ollama |
@@ -56,6 +60,29 @@ python select-models.py --prefer-local --dry-run
 || `--today YYYY-MM-DD` | Treat run as happening on given date (testing) |
 | `--apply` | Write config (default when not dry-run) |
 | `--json` | Emit JSON summary |
+
+## Last-resort fallbacks
+
+`fallback_providers` is an ordered list, and the nightly selector rewrites it by
+keeping existing entries and appending newly passing free models at the end. A
+locally appended model can therefore get pushed forward over time.
+
+Pinned last-resort entries live in `%HERMES_HOME%/last_resort.json` (a JSON list
+of `{"provider": ..., "model": ...}` objects; an `{"entries": [...]}` wrapper is
+accepted). On every selector write they are removed from wherever they sit and
+re-appended at the very end, and they are exempt from the prune, so a failed
+probe of the same id cannot drop them.
+
+```bash
+python select-models.py --set-last-resort "ollama-launch:inkling-mini-ab:big"
+python select-models.py --show-last-resort
+python select-models.py --apply-last-resort    # move them to the end now
+python select-models.py --clear-last-resort
+```
+
+`--apply-last-resort` does not probe and does not change `model.default`; it
+only reorders `fallback_providers` (backed up by `config.yaml.bak`). The nightly
+selector re-pins on every run, so the entry stays last without further action.
 
 ## Environment / API keys
 

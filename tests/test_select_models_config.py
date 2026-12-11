@@ -8,6 +8,8 @@ does NOT redirect the write and would clobber the real Hermes config.
 import os
 import sys
 import tempfile
+
+import pytest
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -19,6 +21,12 @@ sm = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sm)
 
 from selector import paths as sel_paths
+
+
+@pytest.fixture(autouse=True)
+def _isolated_last_resort(tmp_path, monkeypatch):
+    """Keep pinned last-resort entries out of tests that don't opt in."""
+    monkeypatch.setattr(sel_paths, "LAST_RESORT_PATH", tmp_path / "last_resort.json")
 
 
 def _passing():

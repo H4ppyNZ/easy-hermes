@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from selector import paths
 from selector.paths import DEFAULT_PROVIDER_PRIORITY, DEFAULT_RANKING_WEIGHTS, HYSTERESIS_DAYS, POLL_COOLDOWN_SECONDS, PROMOTION_MARGIN
-from selector.configio import load_config, write_config
+from selector.configio import load_config, write_config, load_last_resort, save_last_resort, parse_last_resort_spec, apply_last_resort_pin
 from selector.history import _blank_promo_record, _model_id, choose_default, load_promotion_history, prune_promotion_history, save_promotion_history, show_promotion_history, show_response_times, update_promotion_history
 from selector.lists import is_banned, load_banned, load_boosted, save_banned, save_boosted
 from selector.probe_cache import cached_result, put_cache
@@ -331,6 +331,16 @@ def main():
                     help="Print promotion history table and exit")
     ap.add_argument("--show-response-times", action="store_true",
                     help="Print recorded probe response times (ms) and exit")
+    ap.add_argument("--set-last-resort", action="append", metavar="PROVIDER:MODEL",
+                    help="Add or replace a pinned last-resort fallback entry (repeatable; "
+                         "split on the first colon, so model tags may contain ':')")
+    ap.add_argument("--clear-last-resort", action="store_true",
+                    help="Remove all pinned last-resort fallback entries")
+    ap.add_argument("--show-last-resort", action="store_true",
+                    help="Print pinned last-resort fallback entries and exit")
+    ap.add_argument("--apply-last-resort", action="store_true",
+                    help="Move pinned last-resort entries to the end of fallback_providers "
+                         "and exit (no probing, no default change)")
     ap.add_argument("--list-only", action="store_true",
                     help="List candidates without probing; include top models unverified")
     ap.add_argument("--no-promote", action="store_true",
@@ -443,6 +453,51 @@ def main():
     if args.show_response_times:
         show_response_times()
         sys.exit(0)
+
+    # --- pinned last-resort chain entries (no probing) ---
+    if args.apply_last_resort:
+        if not paths.CONFIG_PATH.exists():
+            print(f"ERROR: {paths.CONFIG_PATH} not found", file=sys.stderr)
+            sys.exit(1)
+        n = apply_last_resort_pin()
+        if n:
+            print(f"Pinned {n} last-resort {'entry' if n == 1 else 'entries'} "
+                  f"at the end of fallback_providers.")
+        else:
+            print("No pinned last-resort entries to apply "
+                  "(create one with --set-last-resort).")
+        sys.exit(0)
+
+    if args.set_last_resort or args.clear_last_resort or args.show_last_resort:
+        entries = load_last_resort()
+        if args.set_last_resort:
+            by_pair = {(e["provider"], e["model"]): e for e in entries}
+            for spec in args.set_last_resort:
+                try:
+                    entry = parse_last_resort_spec(spec)
+                except ValueError as exc:
+                    print(f"ERROR: {exc}", file=sys.stderr)
+                    sys.exit(2)
+                by_pair[(entry["provider"], entry["model"])] = entry
+            entries = list(by_pair.values())
+            if args.dry_run:
+                print(f"DRY RUN -- would write {paths.LAST_RESORT_PATH}:")
+                for e in entries:
+                    print(f"  {e['provider']}:{e['model']}")
+                sys.exit(0)
+            save_last_resort(entries)
+            print(f"Wrote {paths.LAST_RESORT_PATH}:")
+        if args.clear_last_resort:
+            save_last_resort([])
+            entries = []
+            print(f"Cleared {paths.LAST_RESORT_PATH}")
+        if args.show_last_resort or args.set_last_resort or args.clear_last_resort:
+            if not entries:
+                print("  (none)")
+            for e in entries:
+                extra = f"  base_url={e['base_url']}" if e.get("base_url") else ""
+                print(f"  {e['provider']}:{e['model']}{extra}")
+            sys.exit(0)
 
     # --- ranking matrix management (no probing) ---
     if args.show_ranking or args.set_weight or args.set_priority or args.set_missing_release is not None:
