@@ -9,7 +9,7 @@ import yaml
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from selector import paths as sel_paths
-from selector.configio import (load_last_resort, parse_last_resort_spec,
+from selector.configio import (ConfigParseError, load_last_resort, parse_last_resort_spec,
                               save_last_resort, write_config, apply_last_resort_pin)
 
 
@@ -107,6 +107,19 @@ def test_apply_pin_is_noop_without_entries(tmp_path, monkeypatch):
 
     assert apply_last_resort_pin() == 0
     assert _chain(cfg_path) == [("custom", "a")]
+
+
+def test_apply_pin_refuses_to_rewrite_malformed_config(tmp_path, monkeypatch):
+    cfg_path = tmp_path / "config.yaml"
+    original = "model: {default: old\nfallback_providers: []\n"
+    cfg_path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(sel_paths, "CONFIG_PATH", cfg_path)
+    monkeypatch.setattr(sel_paths, "LAST_RESORT_PATH", tmp_path / "last_resort.json")
+    save_last_resort([{"provider": "nous", "model": "old/free"}])
+
+    with pytest.raises(ConfigParseError):
+        apply_last_resort_pin()
+    assert cfg_path.read_text(encoding="utf-8") == original
 
 
 def test_rebind_hermes_home_moves_last_resort_path(tmp_path):

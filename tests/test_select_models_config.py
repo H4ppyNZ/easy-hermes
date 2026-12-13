@@ -69,3 +69,41 @@ def test_write_config_empty_is_noop(tmp_path, monkeypatch):
     monkeypatch.setattr(sel_paths, "CONFIG_PATH", cfg_path)
     sm.write_config([], yaml)
     assert cfg_path.read_text(encoding="utf-8") == original
+
+
+def test_write_config_refuses_to_rewrite_malformed_config(tmp_path, monkeypatch):
+    cfg_path = tmp_path / "config.yaml"
+    original = (
+        "providers:\n"
+        "  openrouter:\n"
+        "    api_key: sk-live-test\n"
+        "memory:\n"
+        "  enabled: true\n"
+        "  prior: keep me\n"
+        "agent:\n"
+        "  reasoning_overrides:\n"
+        "    x: y\n"
+        "model:\n"
+        "  default: old/model:free\n"
+        "fallback_providers: []\n"
+        "this is: not: valid: yaml: [\n"
+    )
+    cfg_path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(sel_paths, "CONFIG_PATH", cfg_path)
+
+    assert sm.write_config(_passing(), yaml) is False
+    # The live file must be untouched, and the backup must hold the invalid original.
+    assert cfg_path.read_text(encoding="utf-8") == original
+    bak = cfg_path.with_suffix(".yaml.bak")
+    assert bak.exists()
+    assert bak.read_text(encoding="utf-8") == original
+
+
+def test_write_config_refuses_non_mapping_config(tmp_path, monkeypatch):
+    cfg_path = tmp_path / "config.yaml"
+    original = "- just\n- a list\n"
+    cfg_path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(sel_paths, "CONFIG_PATH", cfg_path)
+
+    assert sm.write_config(_passing(), yaml) is False
+    assert cfg_path.read_text(encoding="utf-8") == original

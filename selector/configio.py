@@ -12,14 +12,60 @@ from selector.history import _model_id
 import sys
 
 
-def load_config():
+class ConfigParseError(Exception):
+    """config.yaml exists but is not a readable YAML mapping.
+
+    Raised on the write paths so a malformed config is never merged into and
+    rewritten; the caller leaves the file untouched and says so.
+    """
+
+    def __init__(self, path, reason):
+        self.path = path
+        self.reason = reason
+        super().__init__(f"{path}: {reason}")
+
+
+def load_config_strict():
+    """Load config.yaml, raising ConfigParseError instead of returning {}.
+
+    A missing or empty file is a valid empty config (return {}). An existing
+    file that does not parse, or that parses to a non-mapping, is an error:
+    merging it into {} would silently drop every other section.
+    """
     import yaml
-    if not paths.CONFIG_PATH.exists():
+    path = paths.CONFIG_PATH
+    try:
+        if not path.exists():
+            return {}, yaml
+        raw = path.read_text(encoding="utf-8")
+    except OSError as e:
+        raise ConfigParseError(path, f"cannot read file: {e}") from e
+    if not raw.strip():
         return {}, yaml
     try:
-        with open(paths.CONFIG_PATH, encoding="utf-8") as f:
-            return (yaml.safe_load(f) or {}), yaml
-    except Exception:
+        data = yaml.safe_load(raw)
+    except yaml.YAMLError as e:
+        raise ConfigParseError(path, f"invalid YAML: {e}") from e
+    if data is None:
+        return {}, yaml
+    if not isinstance(data, dict):
+        raise ConfigParseError(
+            path, f"top-level YAML node is {type(data).__name__}, expected a mapping")
+    return data, yaml
+
+
+def load_config():
+    """Lenient loader for read-only paths.
+
+    Write paths must use load_config_strict(): returning {} on a parse error
+    is what used to let a malformed config.yaml be rewritten with only a few
+    keys. Read-only commands can still fall back to {} so they show defaults
+    instead of crashing.
+    """
+    try:
+        return load_config_strict()
+    except ConfigParseError:
+        import yaml
         return {}, yaml
 
 
@@ -86,15 +132,14 @@ def apply_last_resort_pin():
 
     No probing and no model.default change. Returns the number pinned (0 if
     the file is missing or empty). The chain is rewritten under the same
-    lock the selector uses, with a .yaml.bak backup.
+    lock the selector uses, with a .yaml.bak backup. Raises ConfigParseError
+    and leaves the config untouched if config.yaml is not a valid mapping.
     """
     import atomic_io
     import io
     lock_path = str(paths.CONFIG_PATH) + ".lock"
     with atomic_io.file_lock(lock_path):
-        cfg, _ = load_config()
-        if not isinstance(cfg, dict):
-            cfg = {}
+        cfg, _ = load_config_strict()
         last_resort = load_last_resort()
         if not last_resort:
             return 0
@@ -135,19 +180,23 @@ def apply_last_resort_pin():
 
 def write_config(passing, yaml_mod, chosen=None, current_default=None, promote=True, probed_all=None):
     if not passing and not chosen and not current_default:
-        return
+        return True
     import atomic_io
     lock_path = str(paths.CONFIG_PATH) + ".lock"
     with atomic_io.file_lock(lock_path):
+        bak = paths.CONFIG_PATH.with_suffix(".yaml.bak")
         try:
             if paths.CONFIG_PATH.exists():
-                bak = paths.CONFIG_PATH.with_suffix(".yaml.bak")
                 atomic_io.atomic_write_text(bak, paths.CONFIG_PATH.read_text(encoding="utf-8"), encoding="utf-8")
         except Exception:
             pass
-        cfg, _ = load_config()
-        if not isinstance(cfg, dict):
-            cfg = {}
+        try:
+            cfg, _ = load_config_strict()
+        except ConfigParseError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            print(f"CONFIG NOT MODIFIED. Backup of the current file: {bak}",
+                  file=sys.stderr)
+            return False
         if "model_ranking" not in cfg:
             cfg["model_ranking"] = {
                 "weights": dict(DEFAULT_RANKING_WEIGHTS),
@@ -296,3 +345,6 @@ def write_config(passing, yaml_mod, chosen=None, current_default=None, promote=T
                 print(f"  model.default -> {effective_default_id}")
         except Exception as e:
             print(f"ERROR writing config: {e}", file=sys.stderr)
+            print("CONFIG NOT MODIFIED.", file=sys.stderr)
+            return False
+    return True

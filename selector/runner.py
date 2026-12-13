@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from selector import paths
 from selector.paths import DEFAULT_PROVIDER_PRIORITY, DEFAULT_RANKING_WEIGHTS, HYSTERESIS_DAYS, POLL_COOLDOWN_SECONDS, PROMOTION_MARGIN
-from selector.configio import load_config, write_config, load_last_resort, save_last_resort, parse_last_resort_spec, apply_last_resort_pin
+from selector.configio import (ConfigParseError, load_config, load_config_strict,
+                              write_config, load_last_resort, save_last_resort,
+                              parse_last_resort_spec, apply_last_resort_pin)
 from selector.history import _blank_promo_record, _model_id, choose_default, load_promotion_history, prune_promotion_history, save_promotion_history, show_promotion_history, show_response_times, update_promotion_history
 from selector.lists import is_banned, load_banned, load_boosted, save_banned, save_boosted
 from selector.probe_cache import cached_result, put_cache
@@ -459,7 +461,12 @@ def main():
         if not paths.CONFIG_PATH.exists():
             print(f"ERROR: {paths.CONFIG_PATH} not found", file=sys.stderr)
             sys.exit(1)
-        n = apply_last_resort_pin()
+        try:
+            n = apply_last_resort_pin()
+        except ConfigParseError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            print("CONFIG NOT MODIFIED.", file=sys.stderr)
+            sys.exit(1)
         if n:
             print(f"Pinned {n} last-resort {'entry' if n == 1 else 'entries'} "
                   f"at the end of fallback_providers.")
@@ -501,9 +508,12 @@ def main():
 
     # --- ranking matrix management (no probing) ---
     if args.show_ranking or args.set_weight or args.set_priority or args.set_missing_release is not None:
-        cfg, yaml_mod = load_config()
-        if not isinstance(cfg, dict):
-            cfg = {}
+        try:
+            cfg, yaml_mod = load_config_strict()
+        except ConfigParseError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            print("CONFIG NOT MODIFIED.", file=sys.stderr)
+            sys.exit(1)
         before_ids = chain_delta.chain_ids_from_config(cfg) if chain_delta is not None else []
         mr = cfg.setdefault("model_ranking", {})
         if not isinstance(mr, dict):
@@ -821,6 +831,7 @@ def main():
         sys.exit(0)
 
     import yaml
-    write_config(all_passing, yaml, chosen=chosen, current_default=current_default, promote=promote,
-                 probed_all=probed_all)
+    if not write_config(all_passing, yaml, chosen=chosen, current_default=current_default,
+                       promote=promote, probed_all=probed_all):
+        sys.exit(1)
     print("Done.")
