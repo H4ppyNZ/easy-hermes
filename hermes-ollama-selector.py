@@ -171,7 +171,7 @@ def probe_model(model_id, base_url, fast=False):
         if delay:
             retried = True
             time.sleep(delay)
-        status, body, code = _post_chat(base_url, model_id, PROBE_MAX_TOKENS)
+        status, body, code, _elapsed = _post_chat(base_url, model_id, PROBE_MAX_TOKENS)
         if code == 429 or (code is not None and code >= 500):
             last = f"HTTP {code} (retrying)"
             continue
@@ -190,7 +190,7 @@ def probe_model(model_id, base_url, fast=False):
             return (True, f"finish={finish} reasoning={len(reasoning)}ch", retried)
         if finish == "length" and reasoning:
             # thinking model consumed budget on reasoning; retry with bigger budget
-            v2, b2, _ = _post_chat(base_url, model_id, PROBE_RETRY_MAX_TOKENS)
+            v2, b2, _, _ = _post_chat(base_url, model_id, PROBE_RETRY_MAX_TOKENS)
             if v2 == "ok":
                 try:
                     _b2 = b2 if isinstance(b2, dict) else {}
@@ -224,12 +224,70 @@ def param_sort_key(m):
     return (-num, m.get("name") or "")
 
 
+class ConfigParseError(Exception):
+    """config.yaml exists but is not a readable YAML mapping."""
+
+    def __init__(self, path, reason):
+        self.path = path
+        self.reason = reason
+        super().__init__(f"{path}: {reason}")
+
+
 def load_config():
+    """Load config.yaml, raising ConfigParseError instead of returning {}.
+
+    The write path must not treat an unreadable/malformed config as empty:
+    merging it into {} would drop every other section. A missing or empty
+    file is a valid empty config and returns {}.
+    """
     yaml = load_yaml()
     if not CONFIG_PATH.exists():
         return {}, yaml
-    with open(CONFIG_PATH, encoding="utf-8") as f:
-        return (yaml.safe_load(f) or {}), yaml
+    try:
+        raw = CONFIG_PATH.read_text(encoding="utf-8")
+    except OSError as e:
+        raise ConfigParseError(CONFIG_PATH, f"cannot read file: {e}") from e
+    if not raw.strip():
+        return {}, yaml
+    try:
+        data = yaml.safe_load(raw)
+    except yaml.YAMLError as e:
+        raise ConfigParseError(CONFIG_PATH, f"invalid YAML: {e}") from e
+    if data is None:
+        return {}, yaml
+    if not isinstance(data, dict):
+        raise ConfigParseError(
+            CONFIG_PATH, f"top-level YAML node is {type(data).__name__}, expected a mapping")
+    return data, yaml
+
+
+def backup_config():
+    """Copy the current config.yaml to config.yaml.bak atomically."""
+    if not CONFIG_PATH.exists():
+        return None
+    import atomic_io
+    bak = CONFIG_PATH.with_suffix(".yaml.bak")
+    atomic_io.atomic_write_text(bak, CONFIG_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+    return bak
+
+
+def write_merged_config(cfg, yaml):
+    """Write the merged config, preferring Hermes' comment-preserving writer."""
+    HERMES_SRC_STR = str(HERMES_SRC)
+    if HERMES_SRC_STR not in sys.path:
+        sys.path.insert(0, HERMES_SRC_STR)
+    try:
+        from utils import atomic_roundtrip_yaml_save
+        atomic_roundtrip_yaml_save(CONFIG_PATH, cfg)
+        print(f"Updated {CONFIG_PATH}")
+    except Exception as e:
+        print(f"  ruamel writer unavailable ({e}); falling back to yaml.dump (comments lost)")
+        import io
+        buf = io.StringIO()
+        yaml.safe_dump(cfg, buf, default_flow_style=False, sort_keys=False, allow_unicode=True)
+        import atomic_io
+        atomic_io.atomic_write_text(CONFIG_PATH, buf.getvalue(), encoding="utf-8")
+        print(f"Updated {CONFIG_PATH}")
 
 
 def openai_base(base_url):
@@ -344,8 +402,12 @@ def main():
     # write config
     import atomic_io
     with atomic_io.file_lock(str(CONFIG_PATH) + ".lock"):
-        yaml = load_yaml()
-        cfg, _ = load_config()
+        try:
+            cfg, yaml = load_config()
+        except ConfigParseError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            print("CONFIG NOT MODIFIED.", file=sys.stderr)
+            sys.exit(1)
         if not isinstance(cfg, dict):
             cfg = {}
 
@@ -387,21 +449,21 @@ def main():
                 mcfg.pop(k, None)
             print(f"model.default -> {passed[0]['name']} (provider custom)")
 
-        # write preserving comments if possible
-        HERMES_SRC_STR = str(HERMES_SRC)
-        if HERMES_SRC_STR not in sys.path:
-            sys.path.insert(0, HERMES_SRC_STR)
+        # Back up the current file before replacing it. The merge above is
+        # in memory, so this backup is still the original config.
         try:
-            from utils import atomic_roundtrip_yaml_save
-            atomic_roundtrip_yaml_save(CONFIG_PATH, cfg)
-            print(f"Updated {CONFIG_PATH}")
+            backup_config()
         except Exception as e:
-            print(f"  ruamel writer unavailable ({e}); falling back to yaml.dump (comments lost)")
-            import atomic_io, io
-            buf = io.StringIO()
-            yaml.safe_dump(cfg, buf, default_flow_style=False, sort_keys=False, allow_unicode=True)
-            atomic_io.atomic_write_text(CONFIG_PATH, buf.getvalue(), encoding="utf-8")
-            print(f"Updated {CONFIG_PATH}")
+            print(f"ERROR: could not back up {CONFIG_PATH}: {e}", file=sys.stderr)
+            print("CONFIG NOT MODIFIED.", file=sys.stderr)
+            sys.exit(1)
+        try:
+            write_merged_config(cfg, yaml)
+        except Exception as e:
+            print(f"ERROR writing config: {e}", file=sys.stderr)
+            print(f"Backup of the previous config: {CONFIG_PATH.with_suffix('.yaml.bak')}",
+                  file=sys.stderr)
+            sys.exit(1)
 
         print("Done. Run 'hermes fallback list' to verify.")
 
