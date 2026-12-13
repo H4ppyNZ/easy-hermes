@@ -35,14 +35,14 @@ Committed on `main` (`57630a5` and follow-ups; tree clean):
   `python tools/check_repo_health.py` before every push.
 - `NightlyRestartTask.ps1`: replaced two U+2500 box-drawing comment rules with ASCII `--`
   (the repo's own rule is ASCII-only .ps1 source; 381 non-ASCII bytes were present).
-- `README.md`: one-liners bumped `?v=4` -> `?v=5`; test count updated to 147.
+- `README.md`: one-liners bumped `?v=4` -> `?v=5`; test count updated to 152.
 - `AGENTS.md`, `docs/select-models.md`, `docs/selector-intention.md`: test count 69 -> 87
-  (historical log; the suite has grown since, current count 147).
+  (historical log; the suite has grown since, current count 152).
 - Nous auth expiry guard added: `selector/runner.py` `_nous_cred_state()` skips probing when
   the pooled access token is expired, prints the reason plus the recovery command, and no
   longer reports a stale cache as live results. Rate-limit cooldowns deliberately do NOT
   skip probing (the cache still holds real pass/fail data). Tests:
-  `tests/test_nous_auth_state.py` (13 tests; suite now 147).
+  `tests/test_nous_auth_state.py` (13 tests; suite now 152).
 
 Still open under this item:
 - Resolved 2026-11-16: `Set-ModelSelectorTask.ps1` deleted, with its `MANIFEST.json`
@@ -72,7 +72,7 @@ Fixed:
   write path uses it.
 - Regression tests: `test_write_config_refuses_to_rewrite_malformed_config`,
   `test_write_config_refuses_non_mapping_config`,
-  `test_apply_pin_refuses_to_rewrite_malformed_config`. Suite: 147 tests.
+  `test_apply_pin_refuses_to_rewrite_malformed_config`. Suite: 152 tests.
 
 ## 4. Stale docs / gate / plan (DONE 2026-12-13)
 
@@ -82,8 +82,23 @@ Fixed:
 - `tools/check_repo_health.py` now parses every `.ps1` with the Windows PowerShell 5.1
   parser (skips when `powershell.exe` is unavailable); the manual snippet in the README
   is still there as a standalone check.
-- Updated test counts (147) and the gate description in `tools/README.md` and the README.
+- Updated test counts (152) and the gate description in `tools/README.md` and the README.
   `AGENTS.md` is protected from writes in this session and still says 129; update that
   count by hand.
 - The 2026-10-10 installer design plan is marked SUPERSEDED with a current-state addendum
   (it described the base64-embedded selector and local-file hosting, both since changed).
+
+## 5. Harden hermes-ollama-selector.py (DONE 2026-12-13)
+
+The standalone Ollama selector had no config backup before a valid rewrite, and its
+loader did not validate the top-level YAML type. Fixed:
+- Added `ConfigParseError`/`load_config()`: a malformed or non-mapping `config.yaml`
+  now raises, and the write path exits 1 with `CONFIG NOT MODIFIED` before touching it.
+- Added `backup_config()` (atomic `config.yaml.bak`) and `write_merged_config()`; the
+  write path backs up the original immediately before replacing it, so a failed write
+  leaves the original intact and the backup available.
+- Fixed a latent probe bug: `_post_chat` returns a 4-tuple
+  (status, body, code, elapsed_ms) but `probe_model` unpacked 3, so every probe raised
+  `ValueError: too many values to unpack`. Both call sites now unpack 4.
+- Tests: `tests/test_ollama_selector.py` (5 tests: malformed/non-mapping load refusal,
+  backup+write, full apply with backup, full apply refuses malformed). Suite: 152 tests.

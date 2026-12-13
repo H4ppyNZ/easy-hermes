@@ -621,7 +621,7 @@ Set-HermesCronMonitor.ps1     registers the morning Hermes cron monitor
 Set-ModelReviewTask.ps1       optional standalone model-review cron registrar
 cron/                         monitor prompt; model-review options/status at runtime
 tools/                        gen_manifest.py, check_repo_health.py
-tests/                        147 pure tests, no network
+tests/                        152 pure tests, no network
 docs/                         design and operations notes
 MANIFEST.json / VERSION       the file set the installer syncs
 ```
@@ -640,7 +640,7 @@ Further reading:
 ## Development
 
 ```bash
-python -m pytest -q                       # 147 tests, no network
+python -m pytest -q                       # 152 tests, no network
 python tools/check_repo_health.py         # pre-push gate
 python tools/gen_manifest.py              # regenerate MANIFEST.json + VERSION
 ```
