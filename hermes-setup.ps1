@@ -601,10 +601,11 @@ if (-not $SchedulerOnly -and -not $SelectorOnly) {
 
 # --- 5. model selector -----------------------------------------------------
 # The selector probes the live free-tier models, refreshes
-# fallback_providers + agent.reasoning_overrides through Hermes' own
-# comment-preserving config writer, and maintains the promotion history
-# (model.default only moves to a challenger after clean passes). It is the
-# only source of the free chain -- no static list is kept as a backup.
+# fallback_providers (adding model_ranking if absent) with an atomic write and
+# backup, and maintains the promotion history (model.default only moves to a
+# challenger after clean passes). It does not write agent.reasoning_overrides --
+# that key is Hermes' own. It is the only source of the free chain -- no static
+# list is kept as a backup.
 $runSelector = $Yolo
 if (-not $Yolo) {
     $sel = Read-Host "Run the live model selector? Probes free models over the network (~2 min) [Y/n]"

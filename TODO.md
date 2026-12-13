@@ -1,6 +1,6 @@
 # TODO
 
-## 1. Handle Nous auth expiry / cooldown (OPEN)
+## 1. Handle Nous auth expiry / cooldown (RESOLVED 2026-11-16, never marked done here)
 
 Symptom (seen 2026-11-16): `hermes auth list` shows nous rate-limited (429) with a
 cooldown timer, and Hermes itself reports "no API key or login was found for it. Add one
@@ -8,47 +8,41 @@ with 'hermes auth add nous' or pick a connected provider in /model." The selecto
 `--full` run still listed 3 candidates from the metadata cache but every probe came back
 `[cache] ok/fail`, so no model is re-verified while the token is benched.
 
-Current state:
-- `selector/runner.py` reads `<HERMES_HOME>/auth.json` -> credential_pool.nous[*].access_token
-  into NOUS_API_KEY when that env var is unset. It does NOT check expires_at /
-  last_error_reset_at / failure_reason, so an expired or rate-limited token is used as-is.
-- `providers.validate_key()` treats HTTP 401/403 as "key rejected"; a 429 is deliberately
-  not a key problem, so a benched token passes validation and the provider is skipped only
-  later by probe results.
-- `hermes auth refresh nous` exists (device_code singleton supports refresh; rotates tokens
-  and clears the local exhaustion block). Nothing in easy-hermes calls it.
-- `NightlyRestartTask.ps1` never touches auth. Step 2 can therefore run for weeks against a
-  dead token without anyone noticing.
+Implemented and committed (`57630a5` and follow-ups; tree clean):
+- `selector/runner.py::_nous_cred_state()` skips probing when the pooled access token is
+  expired (`expires_at` in the past), prints the reason plus the recovery command, and
+  does not report stale cache as live results. Rate-limit cooldowns deliberately do NOT
+  skip probing (the cache still holds real pass/fail data).
+- `NightlyRestartTask.ps1` step 2 runs `hermes auth refresh nous` before the selector; a
+  non-zero exit or timeout is logged as a warning and the run continues, since other
+  providers may still pass.
+- `cron/nightly-monitor-prompt.txt` reports a healthy Nous token plus a wall of
+  `[cache] ok/fail` (or `nous: expired` / a cooldown marker) as ONE auth-staleness item,
+  not as individual model failures.
+- Tests: `tests/test_nous_auth_state.py` (13 tests).
 
-Fix shape (not yet implemented):
-1. In `selector/runner.py`, after loading the nous credential, skip probing and print an
-   explicit "nous: token expired/cooldown until <ts>" line when `expires_at` has passed or
-   `last_error_reset_at` is in the future. Do not silently fall back to stale cache entries.
-2. Have step 2 of `NightlyRestartTask.ps1` call `hermes auth refresh nous` before the
-   selector and treat a non-zero exit as a logged warning (not fatal), since other providers
-   may still pass.
-3. The cron monitor prompt (`cron/nightly-monitor-prompt.txt`) should report a repeated
-   "key OK (NOUS_API_KEY)" + all-`[cache]` output as an auth-staleness signal, not as
-   individual model failures.
-4. Add a test for the new expiry/cooldown branch (patch paths.HERMES_HOME at the
-   `selector.paths` level, per the note in tests/test_select_models_config.py).
+Remaining caveat: an expired token is skipped, but a 429 cooldown is not; that is
+intentional so the selector can still use cached pass/fail data. `hermes auth refresh nous`
+is the manual recovery.
 
-## 2. check/build/test process to "tidy up" easy-hermes (PARTLY DONE 2026-11-16)
+## 2. check/build/test process to "tidy up" easy-hermes (PARTLY DONE, COMMITTED)
 
-Applied in this pass (uncommitted, on `main`):
-- `tools/check_repo_health.py` added: asserts every .ps1 is pure ASCII, MANIFEST.json covers
-  every `providers.py` registry module plus the spec-loaded `hermes-ollama-selector.py`,
-  README one-liners carry no stale `?v=N` (the query is optional), and `$ScriptVersion` == VERSION. Run it with
+Committed on `main` (`57630a5` and follow-ups; tree clean):
+- `tools/check_repo_health.py` added: asserts every .ps1 is pure ASCII and parses under
+  Windows PowerShell 5.1, MANIFEST.json covers every `providers.py` registry module plus
+  the spec-loaded `hermes-ollama-selector.py`, README one-liners carry no stale `?v=N`
+  (the query is optional), and `$ScriptVersion` == VERSION. Run it with
   `python tools/check_repo_health.py` before every push.
 - `NightlyRestartTask.ps1`: replaced two U+2500 box-drawing comment rules with ASCII `--`
   (the repo's own rule is ASCII-only .ps1 source; 381 non-ASCII bytes were present).
-- `README.md`: one-liners bumped `?v=4` -> `?v=5`; test count 69 -> 81.
-- `AGENTS.md`, `docs/select-models.md`, `docs/selector-intention.md`: test count 69 -> 87.
-- Nous auth expiry guard added: `selector/runner.py` `_nous_cred_state()` skips probing when the
-  pooled access token is expired, prints the reason plus the recovery command, and no longer
-  reports a stale cache as live results. Rate-limit cooldowns deliberately do NOT skip
-  probing (the cache still holds real pass/fail data). Tests: `tests/test_nous_auth_state.py`
-  (6 tests; suite now 87).
+- `README.md`: one-liners bumped `?v=4` -> `?v=5`; test count updated to 147.
+- `AGENTS.md`, `docs/select-models.md`, `docs/selector-intention.md`: test count 69 -> 87
+  (historical log; the suite has grown since, current count 147).
+- Nous auth expiry guard added: `selector/runner.py` `_nous_cred_state()` skips probing when
+  the pooled access token is expired, prints the reason plus the recovery command, and no
+  longer reports a stale cache as live results. Rate-limit cooldowns deliberately do NOT
+  skip probing (the cache still holds real pass/fail data). Tests:
+  `tests/test_nous_auth_state.py` (13 tests; suite now 147).
 
 Still open under this item:
 - Resolved 2026-11-16: `Set-ModelSelectorTask.ps1` deleted, with its `MANIFEST.json`
@@ -61,3 +55,35 @@ Still open under this item:
 - "Omega" is undefined in this repo. If it means a named review/tidy pass (capability,
   performance/cost, observability/ux, accessibility, compliance axes from README), say which
   axes are in scope before starting.
+
+## 3. Config parse-error could gut config.yaml (DONE 2026-12-13)
+
+`selector/configio.py::load_config` returned `{}` on ANY exception, including YAML parse
+errors, and `write_config` merged into that empty dict and rewrote the file with only
+`model`, `fallback_providers`, and `model_ranking` -- dropping `providers`, `memory`,
+`agent`, connectors, etc. The rolling `config.yaml.bak` was overwritten by the next run.
+
+Fixed:
+- Added `ConfigParseError` and `load_config_strict()`. Write paths (`write_config`,
+  `apply_last_resort_pin`, and the `--set-weight/--set-priority` path in `runner.py`)
+  refuse to write and exit non-zero when the existing config is not a valid YAML mapping,
+  leaving it untouched. Missing/empty configs still load as `{}`.
+- `load_config()` remains lenient for read-only commands (show ranking/history), but no
+  write path uses it.
+- Regression tests: `test_write_config_refuses_to_rewrite_malformed_config`,
+  `test_write_config_refuses_non_mapping_config`,
+  `test_apply_pin_refuses_to_rewrite_malformed_config`. Suite: 147 tests.
+
+## 4. Stale docs / gate / plan (DONE 2026-12-13)
+
+- Removed the `agent.reasoning_overrides` claims from `docs/installer-safety.md` and the
+  `hermes-setup.ps1` selector comment; nothing in the repo writes that key (it is
+  Hermes's own). The README had already been corrected in `aa0d140`.
+- `tools/check_repo_health.py` now parses every `.ps1` with the Windows PowerShell 5.1
+  parser (skips when `powershell.exe` is unavailable); the manual snippet in the README
+  is still there as a standalone check.
+- Updated test counts (147) and the gate description in `tools/README.md` and the README.
+  `AGENTS.md` is protected from writes in this session and still says 129; update that
+  count by hand.
+- The 2026-10-10 installer design plan is marked SUPERSEDED with a current-state addendum
+  (it described the base64-embedded selector and local-file hosting, both since changed).

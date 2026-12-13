@@ -29,9 +29,13 @@ under the user, and stashes uncommitted changes before any reset.
 **The selector merges into config.** `write_config()` in `select-models.py` MERGES new
 fallback entries into the existing `fallback_providers` list (dedup by provider+model);
 `model.default` may move via the promotion gate. If nothing passes probing it returns early
-and leaves the config untouched. Writes go through ruamel's
-`atomic_roundtrip_yaml_save`, so there is no half-written-config risk; the values churn, the
-file never corrupts.
+and leaves the config untouched. Writes are atomic (temp file + `os.replace`) and
+lock-protected, with a `config.yaml.bak` of the previous file written first. The main
+selector serializes with `yaml.safe_dump`, so comments may be dropped (the live config is
+comment-free for that reason); the last-resort pin path tries Hermes's
+`atomic_roundtrip_yaml_save` when importable. If `config.yaml` exists but is not a valid
+YAML mapping, the selector refuses to write it and exits non-zero instead of merging it
+into an empty dict and rewriting it with only a few keys.
 
 Promotion gate (`choose_default`): `PROMOTION_MARGIN = 2` consecutive clean passes,
 hysteresis 7 days, `HISTORY_PRUNE_DAYS = 30`. The incumbent keeps the slot unless a
@@ -105,7 +109,8 @@ monitor reports. Schema and examples: `docs/nightly-restart.md`.
 
 - `.ps1`: clean parse under the Windows PowerShell 5.1 parser --
   `[System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$err)`
-  with `$err` empty. pwsh 7 passing proves nothing about `iex`.
+  with `$err` empty. The pre-push gate (`tools/check_repo_health.py`) now runs this for
+  every `.ps1` and fails on any parse error; pwsh 7 passing proves nothing about `iex`.
 - `.py`: `py_compile` with the Hermes venv python.
 - Keep `.ps1` source ASCII-only: `write_file` emits UTF-8 without a BOM and 5.1 decodes
   that as CP1252, mangling any multi-byte character into a string-terminating quote.

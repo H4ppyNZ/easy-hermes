@@ -621,7 +621,7 @@ Set-HermesCronMonitor.ps1     registers the morning Hermes cron monitor
 Set-ModelReviewTask.ps1       optional standalone model-review cron registrar
 cron/                         monitor prompt; model-review options/status at runtime
 tools/                        gen_manifest.py, check_repo_health.py
-tests/                        129 pure tests, no network
+tests/                        147 pure tests, no network
 docs/                         design and operations notes
 MANIFEST.json / VERSION       the file set the installer syncs
 ```
@@ -640,19 +640,19 @@ Further reading:
 ## Development
 
 ```bash
-python -m pytest -q                       # 129 tests, no network
+python -m pytest -q                       # 147 tests, no network
 python tools/check_repo_health.py         # pre-push gate
 python tools/gen_manifest.py              # regenerate MANIFEST.json + VERSION
 ```
 
-`check_repo_health.py` asserts every `.ps1` is pure ASCII, that `MANIFEST.json`
-covers every provider registry module plus the spec-loaded
-`hermes-ollama-selector.py`, that any `?v=N` in the README one-liners matches
-`VERSION` (the query is optional; a stale one is not), and that `$ScriptVersion`
-matches `VERSION`.
+`check_repo_health.py` asserts every `.ps1` is pure ASCII **and parses under
+Windows PowerShell 5.1**, that `MANIFEST.json` covers every provider registry
+module plus the spec-loaded `hermes-ollama-selector.py`, that any `?v=N` in the
+README one-liners matches `VERSION` (the query is optional; a stale one is not),
+and that `$ScriptVersion` matches `VERSION`.
 
-For any `.ps1` change, also verify it parses under **Windows PowerShell 5.1**,
-not just `pwsh`:
+For any `.ps1` change, the gate already runs the 5.1 parse; the manual
+equivalent is:
 
 ```powershell
 $err = $null
