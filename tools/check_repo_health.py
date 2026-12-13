@@ -12,6 +12,7 @@
 
 import hashlib
 import os
+import pathlib
 import re
 import sys
 
@@ -85,6 +86,57 @@ def check_no_host_paths():
     return offenders
 
 
+def check_ps1_parses():
+    """Parse every .ps1 with the Windows PowerShell 5.1 parser.
+
+    5.1 is what iex uses; pwsh 7 passing proves nothing. Returns a list of
+    failures, or None when powershell.exe is unavailable (non-Windows run).
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
+    exe = shutil.which("powershell.exe")
+    if not exe:
+        print("[skip] PowerShell 5.1 parser not found (needs Windows)")
+        return None
+
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="eh-parse-"))
+    checker = tmp / "_parse.ps1"
+    checker.write_text(
+        "param([string]$Path)\n"
+        "$err = $null\n"
+        "$null = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$err)\n"
+        "if ($err.Count -eq 0) { exit 0 }\n"
+        "$err | ForEach-Object { [Console]::Error.WriteLine($_.Message) }\n"
+        "exit 1\n",
+        encoding="ascii", newline="",
+    )
+    # 5.1 rejects LF-only scripts; the checker itself must be CRLF.
+    checker.write_bytes(checker.read_bytes().replace(b"\n", b"\r\n"))
+
+    failures = []
+    try:
+        for root, _dirs, files in os.walk(REPO):
+            if ".git" in root or "__pycache__" in root:
+                continue
+            for name in sorted(files):
+                if not name.endswith(".ps1"):
+                    continue
+                ps1 = pathlib.Path(root) / name
+                r = subprocess.run(
+                    [exe, "-NoProfile", "-ExecutionPolicy", "Bypass",
+                     "-File", str(checker), str(ps1)],
+                    capture_output=True, text=True,
+                )
+                if r.returncode != 0:
+                    detail = (r.stderr or r.stdout).strip()
+                    failures.append(f"{ps1.relative_to(REPO)}: {detail}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return failures
+
+
 def main():
     failures = []
 
@@ -93,6 +145,14 @@ def main():
         failures.append(f"non-ASCII bytes in .ps1: {offenders}")
     else:
         print("[ok] every .ps1 is pure ASCII")
+
+    parse_failures = check_ps1_parses()
+    if parse_failures is None:
+        pass  # already reported the skip
+    elif parse_failures:
+        failures.append("PS 5.1 parse errors:\n  - " + "\n  - ".join(parse_failures))
+    else:
+        print("[ok] every .ps1 parses under Windows PowerShell 5.1")
 
     missing = check_manifest_covers_registry()
     if missing:
